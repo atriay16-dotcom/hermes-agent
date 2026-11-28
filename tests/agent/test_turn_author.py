@@ -57,3 +57,37 @@ class TestEnvCarrier:
         assert take_turn_author_from_env(env) == author
         assert env == {"OTHER": "kept"}
         assert take_turn_author_from_env(env) is None
+
+
+def test_turn_author_and_detached_fork_origin_nest_restore_and_propagate_to_thread():
+    from agent.memory_provider import spawn_context_thread
+    from agent.turn_author import bound_turn_author, current_turn_author
+    from agent.turn_facade import bind_detached_fork_origin, detached_fork_origin
+
+    outer = {"id": "bot:outer", "name": "Outer", "is_bot": True}
+    inner = {"id": "owner", "name": "Owner", "is_bot": False}
+    observed = []
+
+    def worker():
+        observed.append(("inherited", current_turn_author(), detached_fork_origin()))
+        with pytest.raises(RuntimeError, match="probe"):
+            with bind_detached_fork_origin("inner-fork"), bound_turn_author(inner):
+                observed.append(("nested", current_turn_author(), detached_fork_origin()))
+                raise RuntimeError("probe")
+        observed.append(("restored-worker", current_turn_author(), detached_fork_origin()))
+
+    with bind_detached_fork_origin("outer-fork"), bound_turn_author(outer):
+        thread = spawn_context_thread(worker, name="combined-author-origin-probe")
+        thread.start()
+        thread.join(10)
+        assert not thread.is_alive()
+        observed.append(("restored-parent", current_turn_author(), detached_fork_origin()))
+
+    assert observed == [
+        ("inherited", outer, "outer-fork"),
+        ("nested", inner, "inner-fork"),
+        ("restored-worker", outer, "outer-fork"),
+        ("restored-parent", outer, "outer-fork"),
+    ]
+    assert current_turn_author() is None
+    assert detached_fork_origin() == ""

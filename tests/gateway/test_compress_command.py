@@ -61,6 +61,147 @@ def _make_runner(history: list[dict[str, str]]):
     return runner
 
 
+def _provider_agent(provider, history, *, checkpoint_required=False):
+    """A compression host with the real MemoryManager/provider gate; only summarization is isolated."""
+    from agent.conversation_compression import _pre_compress_memory_context
+    from agent.memory_manager import MemoryManager
+
+    manager = MemoryManager()
+    manager.add_provider(provider)
+    agent = MagicMock()
+    agent._memory_manager = manager
+    agent.shutdown_memory_provider = MagicMock()
+    agent.close = MagicMock()
+    agent._cached_system_prompt = ""
+    agent.tools = None
+    agent.context_compressor.has_content_to_compress.return_value = True
+    agent.session_id = "sess-1"
+    agent._last_compaction_in_place = True
+    agent._compression_skipped_due_to_lock = False
+
+    def compress(messages, _system_message, **_kwargs):
+        _pre_compress_memory_context(agent, messages, checkpoint_required)
+        return [history[0], {"role": "assistant", "content": "compressed summary"}, history[-1]], ""
+
+    agent._compress_context.side_effect = compress
+    return agent
+
+
+class _PreCompressProvider:
+    pre_compress_checkpoint_api_version = 1
+
+    def __init__(self):
+        self.calls = []
+
+    @property
+    def name(self):
+        return type(self).__name__
+
+    def get_tool_schemas(self):
+        return []
+
+    def on_pre_compress(self, messages):
+        self.calls.append(messages)
+        return "legacy"
+
+
+class _AwarePreCompressProvider(_PreCompressProvider):
+    def on_pre_compress(self, messages, *, turn_author=None):
+        self.calls.append(turn_author)
+        return "aware"
+
+
+class _KwargsPreCompressProvider(_PreCompressProvider):
+    def on_pre_compress(self, messages, **kwargs):
+        self.calls.append(kwargs)
+        return "kwargs"
+
+
+class _PositionalPreCompressProvider(_PreCompressProvider):
+    def on_pre_compress(self, messages, turn_author=None, /):
+        self.calls.append(turn_author)
+        return "positional"
+
+
+class _LegacyCheckpointProvider(_PreCompressProvider):
+    pre_compress_checkpoint_api_version = 2
+
+    def on_pre_compress(self, messages, *, require_checkpoint=False):
+        self.calls.append(require_checkpoint)
+        return "checkpoint"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider_type", [
+    _PreCompressProvider, _KwargsPreCompressProvider, _PositionalPreCompressProvider,
+])
+async def test_admitted_bot_public_compress_skips_providers_without_declared_author(
+        provider_type, monkeypatch):
+    from gateway.session_ingress import admission_author
+
+    history = _make_history()
+    runner = _make_runner(history)
+    provider = provider_type()
+    agent = _provider_agent(provider, history)
+    bot = {"id": "bot:compressor", "name": "Compressor", "is_bot": True}
+    token = admission_author.set(bot)
+    try:
+        with patch("gateway.run._resolve_runtime_agent_kwargs", return_value={"api_key": "test-key"}), \
+                patch("gateway.run._resolve_gateway_model", return_value="test-model"), \
+                patch("run_agent.AIAgent", return_value=agent):
+            result = await runner._handle_compress_command(_make_event())
+    finally:
+        admission_author.reset(token)
+
+    assert "Compressed:" in result
+    assert provider.calls == []
+
+
+@pytest.mark.asyncio
+async def test_admitted_bot_public_compress_forwards_exact_frozen_author(monkeypatch):
+    from gateway.session_ingress import admission_author
+
+    history = _make_history()
+    runner = _make_runner(history)
+    provider = _AwarePreCompressProvider()
+    agent = _provider_agent(provider, history)
+    bot = {"id": "bot:compressor", "name": "Compressor", "is_bot": True}
+    token = admission_author.set(bot)
+    try:
+        with patch("gateway.run._resolve_runtime_agent_kwargs", return_value={"api_key": "test-key"}), \
+                patch("gateway.run._resolve_gateway_model", return_value="test-model"), \
+                patch("run_agent.AIAgent", return_value=agent):
+            result = await runner._handle_compress_command(_make_event())
+        bot.update({"id": "owner", "name": "Owner", "is_bot": False})
+    finally:
+        admission_author.reset(token)
+
+    assert "Compressed:" in result
+    assert provider.calls == [{"id": "bot:compressor", "name": "Compressor", "is_bot": True}]
+
+
+@pytest.mark.asyncio
+async def test_bot_required_checkpoint_refuses_without_rewriting_transcript(monkeypatch):
+    from gateway.session_ingress import admission_author
+
+    history = _make_history()
+    runner = _make_runner(history)
+    provider = _LegacyCheckpointProvider()
+    agent = _provider_agent(provider, history, checkpoint_required=True)
+    token = admission_author.set({"id": "bot:compressor", "name": "Compressor", "is_bot": True})
+    try:
+        with patch("gateway.run._resolve_runtime_agent_kwargs", return_value={"api_key": "test-key"}), \
+                patch("gateway.run._resolve_gateway_model", return_value="test-model"), \
+                patch("run_agent.AIAgent", return_value=agent):
+            result = await runner._handle_compress_command(_make_event())
+    finally:
+        admission_author.reset(token)
+
+    assert "failed" in result.lower()
+    assert provider.calls == []
+    runner.session_store.rewrite_transcript.assert_not_called()
+
+
 @pytest.mark.asyncio
 async def test_compress_command_works_when_auto_compaction_disabled():
     """compression.enabled: false disables *automatic* compaction only.
@@ -531,15 +672,17 @@ def test_rotated_compress_keeps_atomically_published_foreign_tail(tmp_path, monk
     ``fitness`` row is a multiplexed named profile: its child is published in
     ``profiles/fitness/state.db`` before the routing index knows the child id.
     """
-    import hermes_state
     from gateway.slash_commands_session import GatewaySessionCommandsMixin
     from gateway.session import AsyncSessionStore, SessionStore
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+    from tests.fixtures.storage_read import transcript_rows
+    from tests.fixtures.storage_seed import seed_messages, seed_session
 
     root = tmp_path / "hermes"
     (root / "profiles" / "fitness").mkdir(parents=True)
     (root / "profiles" / "fitness" / "config.yaml").write_text("{}\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(root))
-    monkeypatch.setattr(hermes_state, "DEFAULT_DB_PATH", hermes_state._IMPORT_DEFAULT_DB_PATH)
     store = SessionStore(sessions_dir=root / "sessions", config=GatewayConfig(multiplex_profiles=True))
     parent, child = "parent", "child"
     entry = SessionEntry(
@@ -548,16 +691,16 @@ def test_rotated_compress_keeps_atomically_published_foreign_tail(tmp_path, monk
         platform=Platform.DISCORD, chat_type="thread",
     )
     store._entries[entry.session_key] = entry
-    db = store._db_for_key(entry.session_key)
-    db.create_session(parent, "discord")
-    db.append_message(parent, "assistant", "old turn")
-    watermark = db.get_active_message_watermark(parent)
-    db.append_message(parent, "assistant", "concurrent foreign turn")
-    ceiling = db.get_active_message_watermark(parent)
+    db = store._persistence_for_key(entry.session_key)
+    seed_session(db, parent, "discord")
+    seed_messages(db, parent, {"role": "assistant", "content": "old turn"})
+    watermark = db.messages.active_watermark(parent).last_active
+    seed_messages(db, parent, {"role": "assistant", "content": "concurrent foreign turn"})
+    ceiling = db.messages.active_watermark(parent).last_active
     handoff = [{"role": "assistant", "content": "compressed summary"}]
-    db.publish_compression_child(
-        parent_session_id=parent, child_session_id=child, source="discord",
-        messages=handoff, watermark=watermark, watermark_ceiling=ceiling,
+    db.lineage.publish_compression_child(
+        parent, CompressionChild(session_id=child, source="discord"),
+        [NewMessage.from_live(m) for m in handoff], watermark=watermark, watermark_ceiling=ceiling,
         require_compression_lease=False,
     )
 
@@ -574,7 +717,7 @@ def test_rotated_compress_keeps_atomically_published_foreign_tail(tmp_path, monk
         asyncio.run(GatewaySessionCommandsMixin._persist_manual_compression(
             runner, agent, entry, _make_source(), handoff))
         assert entry.session_id == child
-        assert [m["content"] for m in db.get_messages(child)] == [
+        assert [m["content"] for m in transcript_rows(db, child)] == [
             "compressed summary", "concurrent foreign turn",
         ]
     finally:

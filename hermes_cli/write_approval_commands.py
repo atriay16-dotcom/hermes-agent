@@ -33,7 +33,8 @@ def _fmt_pending_list(subsystem: str) -> str:
 
 
 def handle_pending_subcommand(
-    subsystem: str, args: list[str], *, memory_store=None, set_mode_fn=None) -> Optional[str]:
+    subsystem: str, args: list[str], *, memory_store=None, memory_store_fn=None,
+    set_mode_fn=None) -> Optional[str]:
     """Dispatch a /memory or /skills write-approval subcommand.
 
     ``memory_store`` applies approved memory writes (CLI passes its live store; gateway a freshly
@@ -44,10 +45,12 @@ def handle_pending_subcommand(
     if not args:
         return f"{_fmt_state(subsystem)}\n\n" + _fmt_pending_list(subsystem)
     sub, rest = args[0].lower(), args[1:]
+    if refusal := _bot_control_refusal(subsystem, sub, rest):
+        return refusal
     if sub == "pending":
         return _fmt_pending_list(subsystem)
     if sub in {"approve", "apply"}:
-        return _approve(subsystem, rest, memory_store)
+        return _approve(subsystem, rest, memory_store, memory_store_fn)
     if sub in {"reject", "deny", "drop"}:
         return _reject(subsystem, rest)
     if sub == "diff" and subsystem == wa.SKILLS:
@@ -61,7 +64,7 @@ def _usage(subsystem: str) -> str:
     return f"Usage: /{subsystem} approve|reject <id>  (or 'all')"
 
 
-def _approve(subsystem: str, rest: list[str], memory_store) -> str:
+def _approve(subsystem: str, rest: list[str], memory_store, memory_store_fn=None) -> str:
     if not rest:
         return _usage(subsystem)
     target = rest[0]
@@ -75,6 +78,9 @@ def _approve(subsystem: str, rest: list[str], memory_store) -> str:
         if not rec:
             return f"No pending {subsystem} write with id '{target}'."
         targets = [rec]
+
+    if subsystem == wa.MEMORY and memory_store is None and memory_store_fn is not None:
+        memory_store = memory_store_fn()
 
     applied, failed, overwritten, patched, removed = 0, [], [], [], []
     for rec in targets:
@@ -166,6 +172,21 @@ def _diff(rest: list[str]) -> str:
 _APPROVAL_VALUES = {
     **dict.fromkeys(("on", "true", "yes", "1", "enable", "enabled"), True),
     **dict.fromkeys(("off", "false", "no", "0", "disable", "disabled"), False)}
+
+
+def _bot_control_refusal(subsystem: str, sub: str, rest: list[str]) -> Optional[str]:
+    """Refuse bot-authored pending mutations before reading, applying, discarding or changing policy."""
+    mutates_pending = sub in {"approve", "apply", "reject", "deny", "drop"}
+    changes_policy = sub in {"approval", "mode"} and bool(rest) and (
+        rest[0].strip().lower() in _APPROVAL_VALUES)
+    if not (mutates_pending or changes_policy):
+        return None
+    from agent.turn_author import current_turn_author
+    author = current_turn_author()
+    if not (author and author.get("is_bot")):
+        return None
+    return (f"This command came from a bot, not the user, so pending {subsystem} writes and their "
+            "approval policy cannot be changed. Nothing was applied, discarded, or reconfigured.")
 
 
 def _set_approval(subsystem: str, rest: list[str], set_mode_fn) -> str:

@@ -20,13 +20,14 @@ from typing import Any, Callable, Dict, List, Optional
 from agent.redact import redact_for_egress
 
 from agent.memory_caller_scope import bound_scope, caller_scope, claim_instance, in_owner_home, refused_tool_message
-# Moved to agent.memory_context / agent.memory_manager_tools; still importable here because agent.memory_manager is a public
+# Moved to agent.memory_context / agent.memory_manager_tools / session_rules.turns; still importable here because agent.memory_manager is a public
 # module for plugins (hermes_cli/data/plugin_api.json).
-from agent.memory_context import StreamingContextScrubber, build_memory_context_block, sanitize_context
+from agent.memory_context import StreamingContextScrubber, build_memory_context_block
+from session_rules.turns import sanitize_context
 from agent.memory_manager_tools import (inject_memory_provider_tools, memory_provider_tools_enabled,
                                         memory_provider_tools_exposed, normalize_tool_schema)
 from agent.memory_provider import MemoryProvider, PRE_COMPRESS_CHECKPOINT_API_VERSION, ctx_bound, spawn_context_thread
-from agent.skill_commands import extract_user_instruction_from_skill_message
+from session_rules.turns import extract_user_instruction_from_skill_message
 from hermes_constants import hermes_home_key
 from tools.hook_output_spill import get_spill_config, spill_if_oversized
 from tools.registry import tool_error
@@ -167,11 +168,36 @@ def _redact_for_provider(*values: Any, urls: bool = True) -> Any:
     return scrubbed[0] if len(scrubbed) == 1 else tuple(scrubbed)
 
 
-def _redact_messages_for_egress(messages: Optional[list[Any]]) -> Optional[list[Any]]:
-    """Scrubbed copies of whole transcript rows for a provider; a ``pre_llm_call`` veto's typed text
-    (display-only metadata) never leaves the host."""
+def _without_provider_invisible_display_data(messages: Any) -> Any:
+    """Copies of transcript rows without display-only text that must stay on the host."""
     from agent.message_metadata import without_withheld_prompts
-    return None if messages is None else list(_redact_for_provider(without_withheld_prompts(messages)))
+
+    rows = without_withheld_prompts(messages)
+    if not isinstance(rows, list):
+        return rows
+    return [
+        {
+            **row,
+            "display_metadata": {
+                key: value
+                for key, value in row["display_metadata"].items()
+                if key not in {"display_text", "plugin_card"}
+            },
+        }
+        if (
+            isinstance(row, dict)
+            and isinstance(row.get("display_metadata"), dict)
+        )
+        else row
+        for row in rows
+    ]
+
+
+def _redact_messages_for_egress(messages: Optional[list[Any]]) -> Optional[list[Any]]:
+    """Scrubbed copies of whole transcript rows safe to hand to a memory provider."""
+    if messages is None:
+        return None
+    return list(_redact_for_provider(_without_provider_invisible_display_data(messages)))
 
 
 class _StuckCallGate:
@@ -505,7 +531,17 @@ class MemoryManager:
         params = _signature_params(provider.sync_turn)
         if keyword == "turn_source":
             return params is not None and _declares_keyword(params, keyword)
-        return params is None or _has_var_kwargs(params) or keyword in params
+        return params is None or _has_var_kwargs(params) or _declares_keyword(params, keyword)
+
+    @staticmethod
+    def _provider_declares_author(provider: MemoryProvider, method_name: str) -> bool:
+        """Whether a provider method explicitly declares the authoritative ``turn_author`` keyword.
+
+        A catch-all or uninspectable proxy can accept a value without enforcing attribution, so it is
+        compatibility evidence for ordinary calls but not authority evidence for bot-authored egress.
+        """
+        params = _signature_params(getattr(provider, method_name, None))
+        return params is not None and _declares_keyword(params, "turn_author")
 
     def sync_all(self, user_content: str, assistant_content: str, *, session_id: str = "",
                  messages: Optional[list[dict[str, Any]]] = None,
@@ -515,7 +551,9 @@ class MemoryManager:
 
         Never inline: a provider's ``sync_turn`` may block for minutes, which kept ``run_conversation``
         open after the user saw the response. The single worker also serializes writes (turn N before N+1).
-        ``turn_author`` reaches only providers whose ``sync_turn`` accepts it. So does ``turn_source``: the
+        A known bot's turn reaches only providers whose ``sync_turn`` explicitly declares ``turn_author``;
+        human and legacy-unknown turns keep the compatibility path. ``turn_source`` reaches only providers
+        that explicitly declare it: the
         producer's optional ``{"turn_id", "marker"}`` origin of this invocation's admitted user row, also
         found at ``display_metadata["memory_turn_source"]`` on that row while it survives (see
         ``agent.turn_context.stamp_memory_turn_source``); anything but two non-empty strings is dropped.
@@ -535,11 +573,16 @@ class MemoryManager:
             return
         clean_user_content, assistant_content, redacted_messages = _redact_for_provider(
             clean_user_content, assistant_content, messages)
+        from agent.turn_author import parse_turn_author
+        author_snapshot = _structural_snapshot(parse_turn_author(turn_author))
         optional_kwargs = {"messages": _structural_snapshot(redacted_messages),
-                           "turn_author": _structural_snapshot(turn_author),
+                           "turn_author": author_snapshot,
                            "turn_source": _primitive_turn_source(turn_source)}
 
         def _sync(provider: MemoryProvider) -> None:
+            if (author_snapshot and author_snapshot.get("is_bot")
+                    and not self._provider_declares_author(provider, "sync_turn")):
+                return
             kwargs: dict[str, Any] = {"session_id": session_id}
             for keyword, value in optional_kwargs.items():
                 if value is not None and self._provider_sync_accepts(provider, keyword):
@@ -785,18 +828,25 @@ class MemoryManager:
         only to checkpoint (v2+) providers. With ``require_checkpoint`` at least one checkpoint provider
         must succeed — its exception propagates so the caller keeps the uncompressed transcript. Not gated
         for forks (``_fork_turn_hooks_suppressed``): the checkpoint is why a fork holds a provider, so a v2
-        provider must save here whatever its non-primary write scope.
+        provider must save here whatever its non-primary write scope. A known bot author is forwarded only
+        to a provider that explicitly declares ``turn_author``; other providers are skipped.
         """
         if not self._owner_allows("on_pre_compress"):
             if require_checkpoint:  # the caller keeps the uncompressed transcript
                 raise RuntimeError("Memory pre-compress checkpoint refused; see `hermes logs errors`")
             return ""
+        from agent.turn_author import current_turn_author
+        author = current_turn_author()
         parts = []
         checkpoint_succeeded = False
-        from agent.message_metadata import without_withheld_prompts
         messages, evidence_messages = _redact_for_provider(
-            without_withheld_prompts(messages or []), without_withheld_prompts(evidence_messages))
+            _without_provider_invisible_display_data(messages or []),
+            _without_provider_invisible_display_data(evidence_messages),
+        )
         for provider in self._providers:
+            author_aware = self._provider_declares_author(provider, "on_pre_compress")
+            if author and author.get("is_bot") and not author_aware:
+                continue
             version = self._checkpoint_api_version(provider)
             if version is None:
                 version = _LEGACY_PRE_COMPRESS_API_VERSION
@@ -804,6 +854,8 @@ class MemoryManager:
             use_evidence = is_checkpoint_provider and evidence_messages is not None
             provider_messages = evidence_messages if use_evidence else messages
             kwargs: dict[str, Any] = {}
+            if author is not None and author_aware:
+                kwargs["turn_author"] = _structural_snapshot(author)
             # v1 providers and bare-shape v2 providers never see the signal.
             if is_checkpoint_provider and _accepts_require_checkpoint(provider.on_pre_compress):
                 kwargs["require_checkpoint"] = require_checkpoint

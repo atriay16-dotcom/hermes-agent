@@ -184,14 +184,16 @@ class GatewayGoalCommandsMixin:
         """Handle /refine — run the memory/skill review fork on demand, in a daemon thread against a
         snapshot of the cached AIAgent's conversation (live session and prompt cache untouched)."""
         args = (event.get_command_args() or "").strip()
+        # Capture the admitted command issuer on the owning loop before any local/cold await. A cached
+        # agent's ``_turn_author`` belongs to its preceding conversational turn, not this control command.
+        from gateway.session_ingress import command_turn_author
+        author = command_turn_author(self, event.source)
         quick_key, agent, error = self._idle_cached_agent_or_error(event, "refine")
         snapshot = list(getattr(agent, "_session_messages", None) or [])
-        session_id = author = None
+        session_id = None
         if not snapshot and quick_key and quick_key not in self._running_agents:
             # Whoever issued this command, captured before the first await: the local and cold reviews run on
             # fresh agents with no last-turn author, and the memory guard refuses a bot's writes by it.
-            from gateway.session_ingress import command_turn_author
-            author = command_turn_author(self, event.source)
             # A local session's conversation is its stored transcript, not the cached agent: /moa
             # (and its settle) drop that agent, so /refine reads the session itself (T7).
             from gateway.session_refine import refine_local_session
@@ -220,7 +222,7 @@ class GatewayGoalCommandsMixin:
                 agent._spawn_background_review(
                     messages_snapshot=snapshot, review_memory=True,
                     review_skills="skill_manage" in getattr(agent, "valid_tool_names", set()), focus=args or None,
-                    explicit=True,
+                    explicit=True, turn_author=author,
                 )
         except Exception as exc:
             return t("gateway.refine.start_failed", error=exc)

@@ -215,7 +215,7 @@ class GatewaySlashCommandsMixin(
 
     @staticmethod
     def _session_db_unavailable_reply() -> str:
-        from hermes_state import format_session_db_unavailable
+        from storage_user_copy import format_session_db_unavailable
         return format_session_db_unavailable(prefix=t("gateway.shared.session_db_unavailable_prefix"))
 
     def _reply_metadata(self, event: MessageEvent):
@@ -238,7 +238,7 @@ class GatewaySlashCommandsMixin(
         from gateway.run import _checkpoint_agent_kwargs, _load_gateway_config
         from gateway.session_authorities import active_authority
         from gateway.session_policy import policy_for_source
-        from tools.checkpoint_manager import CheckpointManager
+        from agent.checkpoints.manager import CheckpointManager
         policy = policy_for_source(self, source) if source is not None else None
         cp = _checkpoint_agent_kwargs(policy.config(active_authority(self), secrets=False) if policy
                                       else _load_gateway_config())
@@ -745,7 +745,7 @@ class GatewaySlashCommandsMixin(
 
     async def _handle_rollback_command(self, event: MessageEvent) -> str:
         """Handle /rollback command — list or restore filesystem checkpoints."""
-        from tools.checkpoint_manager import format_checkpoint_list
+        from agent.checkpoints.manager import format_checkpoint_list
         mgr = self._checkpoint_manager(event.source)
         if mgr is None:
             return t("gateway.rollback.not_enabled")
@@ -767,7 +767,7 @@ class GatewaySlashCommandsMixin(
             return t("gateway.rollback.none_found", cwd=cwd)
 
         # Restore by number or hash (a short hash can be all digits)
-        from tools.checkpoint_refs import resolve_checkpoint_ref
+        from agent.checkpoints.refs import resolve_checkpoint_ref
         try:
             target_hash = resolve_checkpoint_ref(checkpoints, arg)
         except ValueError:
@@ -919,11 +919,15 @@ class GatewaySlashCommandsMixin(
         from hermes_cli.write_approval_commands import handle_pending_subcommand
         from tools import write_approval as wa
         from tools.memory_tool import load_on_disk_store
+        from agent.turn_author import bound_turn_author
+        from gateway.session_ingress import command_turn_author
         # Apply approved writes against a fresh on-disk store (the gateway has no long-lived agent;
         # the store persists to the same MEMORY/USER.md and honors the configured char limits).
-        out = handle_pending_subcommand(
-            wa.MEMORY, event.get_command_args().strip().split(), memory_store=load_on_disk_store(),
-            set_mode_fn=self._write_approval_setter("memory", event))
+        author = command_turn_author(self, event.source)
+        with bound_turn_author(author):
+            out = handle_pending_subcommand(
+                wa.MEMORY, event.get_command_args().strip().split(), memory_store_fn=load_on_disk_store,
+                set_mode_fn=self._write_approval_setter("memory", event))
         return out if out is not None else t("gateway.memory.unknown_subcommand")
 
     async def _handle_skills_command(self, event: MessageEvent) -> str:
@@ -932,13 +936,17 @@ class GatewaySlashCommandsMixin(
         (never stranded). ``diff`` is truncated for chat."""
         from hermes_cli.write_approval_commands import handle_pending_subcommand
         from tools import write_approval as wa
+        from agent.turn_author import bound_turn_author
+        from gateway.session_ingress import command_turn_author
         args = event.get_command_args().strip().split()
         sub = args[0].lower() if args else ""
         gate_off = not wa.write_approval_enabled(wa.SKILLS) and sub not in {"approval", "mode"}
         if gate_off and wa.pending_count(wa.SKILLS) == 0:
             return t("gateway.skills.gate_off")
-        out = handle_pending_subcommand(
-            wa.SKILLS, args, set_mode_fn=self._write_approval_setter("skills", event))
+        author = command_turn_author(self, event.source)
+        with bound_turn_author(author):
+            out = handle_pending_subcommand(
+                wa.SKILLS, args, set_mode_fn=self._write_approval_setter("skills", event))
         if out is None:
             return t("gateway.skills.unknown_subcommand")
 

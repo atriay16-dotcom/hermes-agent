@@ -366,10 +366,12 @@ def _memory_target_error(
 
 
 def apply_memory_pending(payload: dict[str, Any], store: MemoryStore) -> dict[str, Any]:
-    """Replay a staged write against the store, bypassing the gate (/memory approve). A
+    """Replay a human-approved staged write against the store, bypassing the gate (/memory approve). A
     replace/remove applies to exactly its pinned ``matched_entry`` or is refused; a record
     staged before pinning has no verifiable target, so it is refused rather than replayed by
     old_text (which could hit a newer entry the approver never saw)."""
+    if refusal := _bot_turn_refusal():
+        return json.loads(refusal)
     action, target = payload.get("action"), payload.get("target")
     target_error = _memory_target_error(store, target, payload.get("operations"))
     if target_error is not None:

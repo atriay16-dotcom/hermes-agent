@@ -1,9 +1,9 @@
 """A ``/refine`` with no cached agent runs its review fork as whoever issued the command.
 
-The resident agent's ``/refine`` captures the author from the agent's last-turn stash. The local-session path
-(a fresh side agent on a bare thread) and the cold messaging path (a fresh parent agent) have no such stash, so
-the genuine author of the request executing the command has to be captured on the owner loop, before any await
-or thread hop, and carried to the fork: the admitted row's author (``execute_admission`` binds it, an A2A
+Every ``/refine`` captures the genuine author of the request executing the command on the owner loop, before
+any await or thread hop, and carries it to the fork. This is especially important for a resident cached agent:
+its author stash belongs to the preceding conversation turn. The admitted row's author (``execute_admission``
+binds it, an A2A
 forwarded row as its authenticated peer via ``row_turn_author``) is authoritative, a human one included; only
 without one does the native sender's own flags apply, as the turn runner reads them. The built-in memory tool
 can then refuse a bot's durable write. A forward session's frozen policy names who wrote its forwarded turns,
@@ -138,8 +138,17 @@ def local(monkeypatch):
                             entered=threading.Event(), threads=[])
     state.source = _local_source()
     live = LiveSession(state.source, "route")
-    authority = SimpleNamespace(profile_id="p", sessions={}, db=SimpleNamespace(
-        get_messages_as_conversation=lambda *_a, **_k: [dict(row) for row in state.transcript]))
+
+    def read_conversation(*_args, **_kwargs):
+        return [
+            SimpleNamespace(as_openai_message=lambda row=row: dict(row))
+            for row in state.transcript
+        ]
+
+    authority = SimpleNamespace(
+        profile_id="p", sessions={},
+        persistence=SimpleNamespace(messages=SimpleNamespace(read_conversation=read_conversation)),
+    )
     monkeypatch.setattr(session_refine, "_local_session",
                         lambda _r, s: (authority, live) if s.platform == Platform.LOCAL else (None, None))
     monkeypatch.setattr(session_policy, "policy_for_source", lambda _r, _s: state.policy)
@@ -444,14 +453,33 @@ async def test_a_bot_flagged_local_source_without_an_admission_stays_bot(fork_ru
 # ── The cached-agent branch is unchanged ────────────────────────────────────────────────────────────────────
 
 @pytest.mark.asyncio
-async def test_cached_agent_branch_call_is_unchanged():
-    calls = []
-    cached = SimpleNamespace(_session_messages=list(TRANSCRIPT), valid_tool_names={"skill_manage"},
-                             _spawn_background_review=lambda **kwargs: calls.append(kwargs))
-    with _admitted(dict(BOT)):
-        await _refine(_event(_messaging_source(BOT_SENDER), focus="tighten it"), _Runner(cached=cached))
-    assert calls == [dict(messages_snapshot=TRANSCRIPT, review_memory=True, review_skills=True,
-                          focus="tighten it", explicit=True)]
+@pytest.mark.parametrize(
+    "previous_author,command_author,writes_land",
+    [
+        pytest.param(HUMAN, BOT, False, id="bot-command-after-human-turn"),
+        pytest.param(BOT, HUMAN, True, id="human-command-after-bot-turn"),
+        pytest.param(BOT, None, True, id="explicit-unknown-command-after-bot-turn"),
+    ],
+)
+async def test_cached_refine_real_fork_uses_command_author(
+        real_store, previous_author, command_author, writes_land):
+    cached = real_store.make_agent()
+    cached._session_messages = list(TRANSCRIPT)
+    cached._turn_author = dict(previous_author)
+    with _admitted(None if command_author is None else dict(command_author)):
+        await _refine(_event(_messaging_source(command_author), focus="tighten it"), _Runner(cached=cached))
+    real_store.join_reviews()
+
+    results = real_store.tool_results()
+    if writes_land:
+        assert results["call-user-add"]["success"] is True, results
+        assert results["call-memory-remove"]["success"] is True, results
+        assert (cached._memory_store._entries_for("memory"), cached._memory_store._entries_for("user")) == (
+            [], ["Owner approved the rollback"])
+    else:
+        assert all(not result["success"] and not result.get("staged") for result in results.values()), results
+        assert (cached._memory_store._entries_for("memory"), cached._memory_store._entries_for("user")) == ([SEED], [])
+    assert real_store.seen_authors[0] == command_author
 
 
 # ── A frozen A2A session on the public control path: its forward policy is not the command's author ─────────
@@ -466,6 +494,8 @@ async def _frozen_a2a_session(tmp_path, monkeypatch):
     from gateway.session_authority import initialize_session_authority
     from gateway.session_contract import SessionRef
     from gateway.session_controls import AuthorityConnection
+    from gateway.session_persistence import authority_persistence
+    from persistence.conversation.messages import NewMessage
     monkeypatch.setattr(run, "_load_gateway_config",
                         lambda: {"model": {"default": "fixture"}, "platform_toolsets": {"cli": []}})
     monkeypatch.setattr(run, "_resolve_gateway_model", lambda _config: "fixture")
@@ -482,7 +512,7 @@ async def _frozen_a2a_session(tmp_path, monkeypatch):
     assert "result" in response, response
     sid = response["result"]["session_id"]
     for row in TRANSCRIPT:
-        authority.db.append_message(sid, row["role"], row["content"])
+        authority_persistence(authority).messages.append(sid, NewMessage.from_live(row))
     return SimpleNamespace(runner=runner, authority=authority, transport=transport, host=host,
                            ref=SessionRef(str(tmp_path), sid), live=authority.sessions[sid])
 
@@ -496,7 +526,7 @@ async def _settled(authority):
 async def _close(a2a, *connections):
     for connection in (a2a.host, *connections):
         await connection.close()
-    a2a.authority.db.close()
+    a2a.authority.persistence.close()
 
 
 ALICE = {"id": "alice", "name": "alice", "is_bot": True}
@@ -512,14 +542,17 @@ async def test_a_humans_session_command_refine_on_a_frozen_a2a_session_keeps_its
     from gateway.session_commands import execute_command
     from gateway.session_controls import AuthorityConnection
     from gateway.session_policy import policy_for_source
-    from hermes_state_runtime import RuntimeStoreError
-    a2a = await _frozen_a2a_session(tmp_path, monkeypatch)
+    from persistence.core.errors import AuthorityRefusal
+    a2a = await asyncio.wait_for(_frozen_a2a_session(tmp_path, monkeypatch), timeout=10)
     assert forward_author(policy_for_source(a2a.runner, a2a.live.source)) == ALICE  # the session's history
+    # Reviewer-approved narrow boundary: profile hydration is unrelated to command-author dispatch and
+    # cannot complete inside the Codex filesystem sandbox; external canonical verification runs it for real.
+    monkeypatch.setattr(session_tui_side, "_side_scope", lambda *_a: nullcontext())
     monkeypatch.setattr(session_tui_side, "_side_agent", lambda *_a, **_k: real_store.make_agent())
     reader = AuthorityConnection(a2a.authority, a2a.transport, {"user_id": "owner", "capabilities": ["session:read"]})
     human = AuthorityConnection(a2a.authority, a2a.transport, {"user_id": "owner"})
     try:
-        with pytest.raises(RuntimeStoreError) as refused:  # the real capability check stays in the path
+        with pytest.raises(AuthorityRefusal) as refused:  # the real capability check stays in the path
             await execute_command(reader, a2a.ref, {"command": "refine"})
         assert refused.value.reason == "permission_denied"
         reply = await execute_command(human, a2a.ref, {"command": "refine keep the rollback"})
@@ -544,12 +577,16 @@ async def test_a_forwarded_rows_admitted_peer_still_refuses_the_refine_forks_wri
     """The forwarded row's own author (the real ``row_turn_author`` over the real frozen policy and admitted row),
     bound as ``execute_admission`` binds it while that row's ``/refine`` executes, is the peer: writes are refused."""
     from gateway import session_tui_side
+    from gateway.session_authority import admission_row
     from gateway.session_ingress import row_turn_author
+    from gateway.session_persistence import authority_persistence
     from gateway.session_policy import policy_for_source
-    from hermes_state_runtime import list_session_admissions
-    a2a = await _frozen_a2a_session(tmp_path, monkeypatch)
+    a2a = await asyncio.wait_for(_frozen_a2a_session(tmp_path, monkeypatch), timeout=10)
+    # Same sandbox-only lifecycle boundary as the human public-command case above.
+    monkeypatch.setattr(session_tui_side, "_side_scope", lambda *_a: nullcontext())
     monkeypatch.setattr(session_tui_side, "_side_agent", lambda *_a, **_k: real_store.make_agent())
-    (row,) = list_session_admissions(a2a.authority.db, session_id=a2a.ref.session_id)
+    (record,) = authority_persistence(a2a.authority).admissions.list(session_id=a2a.ref.session_id)
+    row = admission_row(record)
     author = row_turn_author(policy_for_source(a2a.runner, a2a.live.source), row)
     assert author == ALICE
     try:
