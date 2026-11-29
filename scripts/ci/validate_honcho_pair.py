@@ -38,13 +38,13 @@ NODE_ID = re.compile(r"^test_[^/:]*\.py::")
 PM_PROGRAM = r"""
 import importlib.metadata as md, json, subprocess, sys
 from pathlib import Path
-core, identity, source = (Path(a) for a in sys.argv[1:4])
+core, identity, source, constraint = (Path(a) for a in sys.argv[1:5])
 sys.path.insert(0, str(core))
 import pm
 from pm.client import ensure_tools_for_sync
 from pm.environments import selected_venv
 from pm.plugin_inputs import Members
-members = Members({identity: source})
+members = Members({identity: source, constraint: constraint})
 ensure_tools_for_sync()
 pm.sync_venv(["all"], explicit=True, plugins=members, evict_incompatible_plugins=False)
 assert pm.venv_is_current(plugins=members), "PM environment is not current"
@@ -214,10 +214,19 @@ def _probe(python: str, env: dict[str, str], cwd: Path, names=()) -> dict:
     return json.loads(proc.stdout)
 
 
-def _pm_sync(core: Path, plugin: Path, state: Path, python: str) -> Path:
+def _pm_sync(core: Path, plugin: Path, state: Path, python: str, expect_sdk: str) -> Path:
     env = _scrubbed_env(state / "pm")
     identity = Path(env["HERMES_HOME"]) / "plugins" / "honcho"
-    argv = [python, "-I", "-B", "-c", PM_PROGRAM, str(core), str(identity), str(plugin)]
+    constraint = state / "pm-inputs" / "honcho-sdk-constraint"
+    constraint.mkdir(parents=True)
+    requirement = json.dumps(f"honcho-ai=={expect_sdk}")
+    (constraint / "pyproject.toml").write_text(
+        '[project]\nname = "hermes-honcho-pair-ci-constraint"\nversion = "0.0.0"\n'
+        f'dependencies = [{requirement}]\n',
+        encoding="utf-8",
+    )
+    argv = [python, "-I", "-B", "-c", PM_PROGRAM, str(core), str(identity), str(plugin),
+            str(constraint)]
     proc = _run(argv, env=env, cwd=core, timeout=1800)
     (state / "pm-sync.log").write_text(proc.stdout + proc.stderr)
     marker = [ln for ln in proc.stdout.splitlines() if ln.startswith("PM_SELECTED_VENV ")]
@@ -281,7 +290,8 @@ def cmd_prepare(args) -> int:
     if state.exists():
         raise SystemExit(f"state root must be fresh: {state}")
     state.mkdir(parents=True)
-    venv = _pm_sync(args.core.resolve(), args.plugin.resolve(), state, args.python)
+    venv = _pm_sync(args.core.resolve(), args.plugin.resolve(), state, args.python,
+                    args.expect_sdk)
     env = _scrubbed_env(state / "probe")
     runtime = _probe(str(venv / "bin" / "python"), env, state)
     tester_env = _scrubbed_env(state / "probe", PYTHONPATH=str(args.core.resolve()))

@@ -110,7 +110,7 @@ jobs:
         # Verbatim from tests.yml: a WAL-reset-vulnerable SQLite makes every WAL test silently
         # run DELETE (or skip), so fail loudly instead.
         run: |
-          "$HERMES_PYTHON" -c "import sqlite3, sys, hermes_state_wal as w; v = w.is_sqlite_wal_reset_vulnerable(); print(f'Python {sys.version.split()[0]}, SQLite {sqlite3.sqlite_version}, WAL-reset vulnerable: {v}'); sys.exit(1 if v else 0)"
+          "$HERMES_PYTHON" -c "import sqlite3, sys, hermes_agent.compat as compat; compat.install(); import sqlite_support as w; v = w.is_sqlite_wal_reset_vulnerable(); print(f'Python {sys.version.split()[0]}, SQLite {sqlite3.sqlite_version}, WAL-reset vulnerable: {v}'); sys.exit(1 if v else 0)"
 
       - name: Run tests (${{ matrix.slice }}/4)
         # Bare scripts/run_tests.sh: the runner discovers tests/ itself and partitions sorted

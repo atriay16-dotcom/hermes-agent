@@ -9,9 +9,11 @@ answered at the ``_run`` subprocess boundary with hand-written pytest-shaped JUn
 """
 
 import argparse
+import json
 import subprocess
 import sys
 import textwrap
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -95,6 +97,43 @@ def _answer_pytest(monkeypatch, runs):
 
     monkeypatch.setattr(pair, "_run", run)
     return seen
+
+
+def test_pm_sync_supplies_expected_sdk_as_exact_ephemeral_member(tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    state.mkdir()
+    core, plugin = tmp_path / "core", tmp_path / "plugin"
+    core.mkdir()
+    plugin.mkdir()
+    selected = state / "pm" / "installs" / "selected" / "venv"
+    seen = {}
+
+    def run(argv, *, env, cwd, timeout=pair.FILE_TIMEOUT):
+        seen.update(argv=argv, env=env, cwd=cwd, timeout=timeout)
+        return subprocess.CompletedProcess(
+            argv, 0, "PM_SELECTED_VENV " + json.dumps(str(selected)) + "\n", "")
+
+    monkeypatch.setattr(pair, "_run", run)
+
+    assert pair._pm_sync(core, plugin, state, sys.executable, "2.8.0") == selected
+
+    constraint = Path(seen["argv"][-1])
+    document = tomllib.loads((constraint / "pyproject.toml").read_text())
+    assert document["project"]["dependencies"] == ["honcho-ai==2.8.0"]
+    assert seen["argv"][5:] == [
+        str(core), str(state / "pm" / "home" / "plugins" / "honcho"), str(plugin),
+        str(constraint),
+    ]
+    assert constraint.is_relative_to(state)
+
+
+def test_sdk_version_drift_remains_a_prepare_failure():
+    runtime = {"sdk": "2.9.0", "python": "3.12.7", "soabi": "abi",
+               "versions": {"pydantic": "2.10.0"}}
+    tester = {"python": "3.12.7", "soabi": "abi", "versions": {"pydantic": "2.10.0"}}
+
+    assert pair._compare(runtime, tester, "2.8.0") == [
+        "PM resolved honcho-ai 2.9.0, expected 2.8.0"]
 
 
 def test_ordinary_suite_with_a_wholly_network_marked_file_is_green(tmp_path):
