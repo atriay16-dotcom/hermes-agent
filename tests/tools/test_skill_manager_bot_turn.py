@@ -93,7 +93,7 @@ def test_human_skill_mutation_and_owner_approved_replay_remain_valid(skill_home)
     with bound_turn_author(HUMAN):
         staged = _call(action="create", name="approved-skill", content=VALID_SKILL_CONTENT)
     assert staged["success"] is True and staged["staged"] is True
-    from tools import write_approval
+    from approval import write_approval
     record = write_approval.get_pending(write_approval.SKILLS, staged["pending_id"])
     assert record is not None
     # A replay primitive cannot turn an ambient bot into the owner merely by entering its gate bypass.

@@ -7,20 +7,38 @@ import pytest
 from agent.memory_manager import MemoryManager
 from agent.memory_provider import MemoryProvider
 from agent.turn_author import bound_turn_author
-from plugins.memory.byterover import ByteRoverMemoryProvider
-from plugins.memory.retaindb import RetainDBMemoryProvider
 
 
 BOT = {"id": "bot:reviewer", "name": "Reviewer", "is_bot": True}
 HUMAN = {"id": "owner", "name": "Owner", "is_bot": False}
 
 
-class _Queue:
+class _Legacy(MemoryProvider):
+    """A provider with the hook signatures the formerly bundled ByteRover and RetainDB providers had (they
+    are Hermes Labs plugins since v1.0.0): neither hook declares ``turn_author``."""
+
     def __init__(self):
         self.calls = []
 
-    def enqueue(self, *args):
-        self.calls.append(args)
+    @property
+    def name(self):
+        return "legacy"
+
+    def initialize(self, session_id="", **kwargs):
+        pass
+
+    def is_available(self):
+        return True
+
+    def sync_turn(self, user_content, assistant_content, *, session_id=""):
+        self.calls.append((user_content, assistant_content))
+
+    def on_pre_compress(self, messages):
+        self.calls.append(list(messages))
+        return ""
+
+    def get_tool_schemas(self):
+        return []
 
 
 def _sync(provider, author):
@@ -30,20 +48,11 @@ def _sync(provider, author):
     assert manager.flush_pending(timeout=10)
 
 
-@pytest.mark.parametrize("provider_name", ["byterover", "retaindb"])
 @pytest.mark.parametrize("author,expected_calls", [(BOT, 0), (HUMAN, 1), (None, 1)])
-def test_legacy_bundled_provider_sync_skips_only_known_bot_turns(provider_name, author, expected_calls, monkeypatch):
-    if provider_name == "byterover":
-        provider = ByteRoverMemoryProvider({"auto_extract": True})
-        calls = []
-        monkeypatch.setattr(provider, "_curate_in_background", lambda content, **kwargs: calls.append(content))
-    else:
-        provider = RetainDBMemoryProvider()
-        provider._queue = _Queue()
-        calls = provider._queue.calls
-
+def test_legacy_provider_sync_skips_only_known_bot_turns(author, expected_calls):
+    provider = _Legacy()
     _sync(provider, author)
-    assert len(calls) == expected_calls
+    assert len(provider.calls) == expected_calls
 
 
 class _AuthorAware(MemoryProvider):
@@ -123,10 +132,9 @@ def test_positional_only_optional_author_is_not_bot_authority_evidence():
     assert provider.calls == []
 
 
-def test_legacy_precompress_ingress_skips_a_known_bot_turn(monkeypatch):
-    provider = ByteRoverMemoryProvider({"auto_extract": True})
-    calls = []
-    monkeypatch.setattr(provider, "_curate_in_background", lambda content, **kwargs: calls.append(content))
+def test_legacy_precompress_ingress_skips_a_known_bot_turn():
+    provider = _Legacy()
+    calls = provider.calls
     manager = MemoryManager()
     manager.add_provider(provider)
     messages = [{"role": "user", "content": "bot supplied fact"},

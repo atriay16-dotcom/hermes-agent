@@ -295,7 +295,7 @@ def real_store(tmp_path, monkeypatch):
         return {m["tool_call_id"]: json.loads(m["content"]) for m in requests[1]["messages"] if m.get("role") == "tool"}
 
     def pending():
-        from tools.write_approval import MEMORY, list_pending
+        from approval.write_approval import MEMORY, list_pending
         return list_pending(MEMORY)
 
     def join_reviews():

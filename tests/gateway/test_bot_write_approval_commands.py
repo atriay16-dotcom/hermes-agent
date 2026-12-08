@@ -56,7 +56,7 @@ def approval_home(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_public_gateway_bot_cannot_approve_skill_but_human_can(approval_home):
-    from tools import write_approval as wa
+    from approval import write_approval as wa
 
     root, _config = approval_home
     record = wa.stage_write(wa.SKILLS, {
@@ -79,7 +79,7 @@ async def test_public_gateway_bot_cannot_approve_skill_but_human_can(approval_ho
 
 @pytest.mark.asyncio
 async def test_public_gateway_bot_cannot_approve_memory_or_disable_gate(approval_home):
-    from tools import write_approval as wa
+    from approval import write_approval as wa
 
     _root, config = approval_home
     record = wa.stage_write(wa.MEMORY, {
@@ -150,7 +150,7 @@ async def test_public_gateway_bot_cannot_change_approval_policy(
 
 def test_shared_handler_and_replay_primitives_refuse_bot_before_state_access(approval_home):
     from hermes_cli.write_approval_commands import handle_pending_subcommand
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     from tools.memory_tool import MemoryStore, apply_memory_pending
 
     class UnreadableStore(MemoryStore):

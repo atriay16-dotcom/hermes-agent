@@ -383,7 +383,7 @@ def real_review(tmp_path, monkeypatch):
                 for m in requests[1]["messages"] if m.get("role") == "tool"}
 
     def pending():
-        from tools.write_approval import MEMORY, list_pending
+        from approval.write_approval import MEMORY, list_pending
         return list_pending(MEMORY)
 
     return SimpleNamespace(parent=parent, join=join, disk=disk, tool_results=tool_results, pending=pending,

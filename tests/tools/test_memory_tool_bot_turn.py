@@ -44,7 +44,7 @@ def _disk(home):
 
 
 def _pending():
-    from tools.write_approval import MEMORY, list_pending
+    from approval.write_approval import MEMORY, list_pending
     return list_pending(MEMORY)
 
 
@@ -200,7 +200,7 @@ def test_nested_turn_restores_the_enclosing_author():
 def test_delayed_worker_keeps_its_own_turn_author(store, tmp_path, worker_author, later_parent_author, writes):
     """The tool executor submits workers through ``propagate_context_to_thread``; a worker that runs
     after the parent turn moved on still acts as its own turn's author."""
-    from tools.thread_context import propagate_context_to_thread
+    from tools.context import propagate_context_to_thread
     release = threading.Event()
 
     def _worker():
@@ -225,7 +225,7 @@ def test_delayed_worker_keeps_its_own_turn_author(store, tmp_path, worker_author
 @pytest.fixture()
 def approval_on(store, tmp_path):
     from tests.tools.test_write_approval import _set_approval
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     from tools.terminal_tool import set_approval_callback
     _set_approval("memory", True)
     assert (tmp_path / "config.yaml").is_file() and wa.write_approval_enabled(wa.MEMORY)
@@ -253,7 +253,7 @@ def _origin(kind):
 
 def _approve(store, pending_id):
     from hermes_cli.write_approval_commands import handle_pending_subcommand
-    from tools.write_approval import MEMORY
+    from approval.write_approval import MEMORY
     return handle_pending_subcommand(MEMORY, ["approve", pending_id], memory_store=store)
 
 
@@ -334,7 +334,7 @@ def test_human_approval_staged_before_a_bot_turn_replays_after_it(approval_on, t
     ``/memory approve`` replay afterwards. The bot's binding ended with its turn: nothing of it is left on the
     thread (or in a context copied from it) to refuse the human's next write."""
     from agent.turn_author import current_turn_author
-    from tools.thread_context import propagate_context_to_thread
+    from tools.context import propagate_context_to_thread
     store = approval_on
     store.add("memory", SEED)
     with _bound(HUMAN):
