@@ -4,6 +4,7 @@ import { stripAnsi } from '@hermes/shared/ansi'
 import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
+import { GATEWAY_NOT_CONNECTED_MESSAGE } from '@/api/dial-readiness'
 import { type ResolvedOwner, transcribeAudio } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
@@ -258,6 +259,19 @@ export async function uploadComposerAttachment(
 
   return result
 }
+
+// How long an eager attach waits before it is sent again after it found the gateway socket down. A
+// phone browser drops the socket while the system file picker is in front; the redial takes about a
+// second, and the picked file is dispatched in that gap.
+const EAGER_ATTACH_RECONNECT_DELAYS_MS = [400, 800, 1_600, 3_200, 6_400]
+
+/** The request was refused before it was written: nothing reached the gateway, so sending it again runs it once. */
+function neverReachedGateway(error: unknown): boolean {
+  return (error instanceof Error ? error.message : String(error)).includes(GATEWAY_NOT_CONNECTED_MESSAGE)
+}
+
+const isStillUploading = (id: string) =>
+  $composerAttachments.get().some(attachment => attachment.id === id && attachment.uploadState === 'uploading')
 
 interface PromptActionsOptions {
   activeSessionId: string | null
@@ -525,17 +539,36 @@ export function usePromptActions({
       setComposerAttachmentUploadState(attachment.id, 'uploading')
 
       try {
+        let uploaded: ComposerAttachment | null = null
+
+        for (let attempt = 0; uploaded === null; attempt += 1) {
+          try {
+            uploaded = await uploadComposerAttachment(attachment, {
+              backendCwd: $currentCwd.get(),
+              remote,
+              requestGateway,
+              sessionId,
+              terminalBackend: $terminalBackend.get()
+            })
+          } catch (err) {
+            const delay = EAGER_ATTACH_RECONNECT_DELAYS_MS[attempt]
+
+            // Only a request the socket never carried is sent again, and only while its chip waits.
+            if (delay === undefined || !neverReachedGateway(err)) {
+              throw err
+            }
+
+            await new Promise(resolve => setTimeout(resolve, delay))
+
+            if (!isStillUploading(attachment.id)) {
+              return
+            }
+          }
+        }
+
         // Update-only: if the user removed the chip while this was uploading,
         // don't resurrect it — just drop the staged result on the floor.
-        updateComposerAttachment(
-          await uploadComposerAttachment(attachment, {
-            backendCwd: $currentCwd.get(),
-            remote,
-            requestGateway,
-            sessionId,
-            terminalBackend: $terminalBackend.get()
-          })
-        )
+        updateComposerAttachment(uploaded)
       } catch (err) {
         // Leave the chip in place so submit-time sync can retry (or the user can
         // remove it) and flag the card; also toast so a hard failure (unreadable

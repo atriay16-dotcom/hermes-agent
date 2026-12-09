@@ -19,6 +19,26 @@ export async function fetchCanonicalGroupAttachment(binding: CanonicalGroupBindi
   return { name: result.name, mime: result.mime, bytes: Uint8Array.from(atob(result.data_base64), char => char.charCodeAt(0)) }
 }
 
+// How long an upload waits before it is sent again after the room's socket was found down. A phone
+// browser drops the socket while the system file picker is in front and redials in about a second.
+const UPLOAD_RECONNECT_DELAYS_MS = [400, 800, 1_600, 3_200, 6_400]
+const SOCKET_DOWN_RE = /not connected|connection closed/i
+
+/** One upload, sent again with the SAME `upload_id` (the room stores one attachment per id) while its socket is down. */
+async function uploadAcrossReconnect<T>(send: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await send()
+    } catch (error) {
+      const delay = UPLOAD_RECONNECT_DELAYS_MS[attempt]
+
+      if (delay === undefined || !SOCKET_DOWN_RE.test(error instanceof Error ? error.message : String(error))) {throw error}
+
+      await new Promise(resolve => setTimeout(resolve, delay))
+    }
+  }
+}
+
 function kindFor(file: File): string {
   if (file.type.startsWith('image/')) {return 'image'}
 
@@ -82,10 +102,12 @@ export function CanonicalGroupAttachments({ binding, attachments, onChange, onUp
         reader.readAsDataURL(file)
       })
 
-      const result = await canonicalGroupRequest<Attachment>(binding, 'groups.attachment.upload', {
+      const params = {
         room_id: binding.roomId, upload_id: randomUuid(), kind: kindFor(file), name: file.name,
         mime: file.type || 'application/octet-stream', data_base64: data
-      })
+      }
+
+      const result = await uploadAcrossReconnect(() => canonicalGroupRequest<Attachment>(binding, 'groups.attachment.upload', params))
 
       // Upload receipts include storage metadata; Send accepts only the manifest.
       const { attachment_id, kind, name, mime, size } = result

@@ -111,3 +111,39 @@ it('lets the room attach several files from one picker without dropping the firs
   expect(changed).toHaveBeenCalledWith([uploaded[0]])
   expect(submit).not.toHaveBeenCalled()
 })
+
+it('sends the same upload again when the room socket was down as the picker returned', async () => {
+  const file = new File([new Uint8Array([7, 8, 9])], 'notes.md', { type: 'text/markdown' })
+  const uploaded = { attachment_id: 'file-one', kind: 'file', name: file.name, mime: file.type, size: 3 }
+  const uploadIds: string[] = []
+  request.mockImplementation(async (_route, method, params) => {
+    if (method !== 'groups.attachment.upload') {throw new Error('Unknown gateway method')}
+    uploadIds.push(params.upload_id)
+
+    if (uploadIds.length === 1) {throw new Error('Hermes gateway is not connected')}
+
+    return { ...uploaded }
+  })
+  const changed = vi.fn()
+  const view = render(<form><CanonicalGroupAttachments attachments={[]} binding={binding} disabled={false} onChange={changed} /></form>)
+  fireEvent.change(view.container.querySelector('input')!, { target: { files: [file] } })
+  await waitFor(() => expect(changed).toHaveBeenCalledWith([uploaded]), { timeout: 4000 })
+  expect(uploadIds).toHaveLength(2)
+  expect(uploadIds[1]).toBe(uploadIds[0])
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('reports a refused upload at once without sending it again', async () => {
+  const file = new File([new Uint8Array([1])], 'notes.md', { type: 'text/markdown' })
+  request.mockImplementation(async (_route, method) => {
+    if (method !== 'groups.attachment.upload') {throw new Error('Unknown gateway method')}
+
+    throw new Error('attachment is too large')
+  })
+  const changed = vi.fn()
+  const view = render(<form><CanonicalGroupAttachments attachments={[]} binding={binding} disabled={false} onChange={changed} /></form>)
+  fireEvent.change(view.container.querySelector('input')!, { target: { files: [file] } })
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('attachment is too large'), { timeout: 4000 })
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(changed).not.toHaveBeenCalled()
+})
