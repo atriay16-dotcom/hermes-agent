@@ -20,6 +20,7 @@ import {
   $composerAttachments,
   type ComposerAttachment,
   patchMainComposerAttachmentOccurrence,
+  releaseUploadingAttachment,
   setComposerAttachmentUploadState,
   updateComposerAttachment
 } from '@/store/composer'
@@ -544,9 +545,11 @@ export function usePromptActions({
       // The resend belongs to the chat the file was dropped in: once that chat is no longer the
       // foreground one, or the chip is gone, it stops. A chip stashed with its chat's draft is
       // released from 'uploading' so the attach starts again when the chat is reopened.
-      const waitingHere = () => activeSessionIdRef.current === sessionId && isStillUploading(attachment)
+      const inItsChat = () => activeSessionIdRef.current === sessionId
 
-      const release = () => void patchMainComposerAttachmentOccurrence(attachment, { uploadState: undefined })
+      const waitingHere = () => inItsChat() && isStillUploading(attachment)
+
+      const release = () => releaseUploadingAttachment(attachment.id, attachment.occurrenceId)
 
       try {
         let uploaded: ComposerAttachment | null = null
@@ -579,7 +582,7 @@ export function usePromptActions({
           }
         }
 
-        if (attempt > 1 && !waitingHere()) {
+        if (attempt > 1 && !inItsChat()) {
           release()
 
           return
@@ -591,7 +594,15 @@ export function usePromptActions({
       } catch (err) {
         // Leave the chip in place so submit-time sync can retry (or the user can
         // remove it) and flag the card; also toast so a hard failure (unreadable
-        // file, gateway perms) isn't swallowed while the user keeps typing.
+        // file, gateway perms) isn't swallowed while the user keeps typing. Once the user has left the
+        // chat it was dropped in, the visible composer is another chat's: free the chip instead, and the
+        // attach (with its error, if any) runs again when that chat is reopened.
+        if (!inItsChat()) {
+          release()
+
+          return
+        }
+
         setComposerAttachmentUploadState(attachment.id, 'error')
         notifyError(err, copy.dropFiles)
       }
