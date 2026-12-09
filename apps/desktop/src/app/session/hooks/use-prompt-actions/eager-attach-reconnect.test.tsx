@@ -1,12 +1,13 @@
 import { cleanup, waitFor } from '@testing-library/react'
+import type { MutableRefObject } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { GATEWAY_NOT_CONNECTED_MESSAGE } from '@/api/dial-readiness'
-import { $composerAttachments } from '@/store/composer'
+import { $composerAttachments, stashSessionDraft, takeSessionDraft } from '@/store/composer'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $connection, setSessions } from '@/store/session'
 
-import { actRender, Harness, type HarnessHandle, sessionInfo } from './index-test-utils'
+import { actRender, Harness, type HarnessHandle, RUNTIME_SESSION_ID, sessionInfo } from './index-test-utils'
 import { clearSingleFlightSessionResumeState } from './single-flight-resume'
 
 // A phone browser drops its gateway socket while the system file picker is in front. The picked file
@@ -25,7 +26,7 @@ vi.mock('@/store/gateway', async importOriginal => ({
   requestGatewayForAgent: vi.fn()
 }))
 
-const FILE = { id: 'file:notes.md', kind: 'file' as const, label: 'notes.md', path: '/Users/me/notes.md' }
+const FILE = { id: 'file:notes.md', kind: 'file' as const, label: 'notes.md', occurrenceId: 'drop-one', path: '/Users/me/notes.md' }
 const ATTACHED = { attached: true, ref_text: '@file:.hermes/attachments/notes.md', uploaded: true }
 
 describe('usePromptActions eager attach across a gateway reconnect', () => {
@@ -52,10 +53,11 @@ describe('usePromptActions eager attach across a gateway reconnect', () => {
     vi.restoreAllMocks()
   })
 
-  async function mount(requestGateway: ReturnType<typeof vi.fn>) {
+  async function mount(requestGateway: ReturnType<typeof vi.fn>, activeSessionIdRef?: MutableRefObject<string | null>) {
     let handle: HarnessHandle | null = null
     await actRender(
-      <Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway as never} />
+      <Harness activeSessionIdRef={activeSessionIdRef} onReady={h => (handle = h)} refreshSessions={async () => undefined}
+        requestGateway={requestGateway as never} />
     )
     await waitFor(() => expect(handle).not.toBeNull())
   }
@@ -113,5 +115,48 @@ describe('usePromptActions eager attach across a gateway reconnect', () => {
     expect(attaches).toBe(1)
     expect($composerAttachments.get()).toEqual([])
     expect($notifications.get()).toEqual([])
+  })
+
+  it('gives up after its last wait and flags the chip, as a refused attach does', async () => {
+    let attaches = 0
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method !== 'file.attach') { return {} as never }
+      attaches += 1
+      throw new Error(GATEWAY_NOT_CONNECTED_MESSAGE)
+    })
+
+    await mount(requestGateway)
+    $composerAttachments.set([FILE])
+
+    await waitFor(() => expect($composerAttachments.get()[0]?.uploadState).toBe('error'), { timeout: 9000 })
+    expect(attaches).toBe(5)
+    expect($notifications.get()).toHaveLength(1)
+  }, 12_000)
+
+  it('stops when the chat is left and frees the stashed chip so it attaches on return', async () => {
+    const activeSessionIdRef: MutableRefObject<string | null> = { current: RUNTIME_SESSION_ID }
+    let attaches = 0
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method !== 'file.attach') { return {} as never }
+      attaches += 1
+      throw new Error(GATEWAY_NOT_CONNECTED_MESSAGE)
+    })
+
+    await mount(requestGateway, activeSessionIdRef)
+    $composerAttachments.set([FILE])
+    await waitFor(() => expect($composerAttachments.get()[0]?.uploadState).toBe('uploading'))
+    await waitFor(() => expect(attaches).toBe(1))
+
+    // The user opens another chat: this chat's chip is stashed with its draft, still marked uploading.
+    stashSessionDraft('stored-chat-a', '', $composerAttachments.get())
+    $composerAttachments.set([])
+    activeSessionIdRef.current = 'runtime-chat-b'
+
+    await new Promise(resolve => setTimeout(resolve, 900))
+    expect(attaches).toBe(1)
+    expect($composerAttachments.get()).toEqual([])
+    expect(takeSessionDraft('stored-chat-a').attachments[0]?.uploadState).toBeUndefined()
+    expect($notifications.get()).toEqual([])
+    stashSessionDraft('stored-chat-a', '', [])
   })
 })

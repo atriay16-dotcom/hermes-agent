@@ -21,11 +21,12 @@ export async function fetchCanonicalGroupAttachment(binding: CanonicalGroupBindi
 
 // How long an upload waits before it is sent again after the room's socket was found down. A phone
 // browser drops the socket while the system file picker is in front and redials in about a second.
-const UPLOAD_RECONNECT_DELAYS_MS = [400, 800, 1_600, 3_200, 6_400]
+const UPLOAD_RECONNECT_DELAYS_MS = [400, 800, 1_600, 3_200]
 const SOCKET_DOWN_RE = /not connected|connection closed/i
 
-/** One upload, sent again with the SAME `upload_id` (the room stores one attachment per id) while its socket is down. */
-async function uploadAcrossReconnect<T>(send: () => Promise<T>): Promise<T> {
+/** One upload, sent again with the SAME `upload_id` (the room stores one attachment per id) while its
+ *  socket is down. `left` is the room's own lifetime: nothing is sent once the composer has left it. */
+async function uploadAcrossReconnect<T>(send: () => Promise<T>, left: AbortSignal | undefined): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await send()
@@ -35,6 +36,8 @@ async function uploadAcrossReconnect<T>(send: () => Promise<T>): Promise<T> {
       if (delay === undefined || !SOCKET_DOWN_RE.test(error instanceof Error ? error.message : String(error))) {throw error}
 
       await new Promise(resolve => setTimeout(resolve, delay))
+
+      if (left?.aborted) {throw error}
     }
   }
 }
@@ -67,6 +70,15 @@ export function CanonicalGroupAttachments({ binding, attachments, onChange, onUp
   const lifetime = useRef<AbortController | null>(null)
   // Files still to upload in the running batch; a paste or drop during it joins instead of being lost.
   const queued = useRef<File[] | null>(null)
+  // Ends only when the composer leaves this room (unlike `lifetime`, which also ends while it is locked).
+  const room = useRef<AbortController | null>(null)
+
+  useLayoutEffect(() => {
+    const controller = new AbortController()
+    room.current = controller
+
+    return () => controller.abort()
+  }, [binding.connectionId, binding.profile, binding.roomId])
 
   useLayoutEffect(() => {
     const controller = new AbortController()
@@ -93,6 +105,7 @@ export function CanonicalGroupAttachments({ binding, attachments, onChange, onUp
     queued.current = pending
     setBusy(true); setError(''); onUploadingChange?.(true)
     let next = attachments
+    const left = room.current?.signal
 
     try { for (let file = pending.shift(); file; file = pending.shift()) {
       const data = await new Promise<string>((resolve, reject) => {
@@ -107,13 +120,13 @@ export function CanonicalGroupAttachments({ binding, attachments, onChange, onUp
         mime: file.type || 'application/octet-stream', data_base64: data
       }
 
-      const result = await uploadAcrossReconnect(() => canonicalGroupRequest<Attachment>(binding, 'groups.attachment.upload', params))
+      const result = await uploadAcrossReconnect(() => canonicalGroupRequest<Attachment>(binding, 'groups.attachment.upload', params), left)
 
       // Upload receipts include storage metadata; Send accepts only the manifest.
       const { attachment_id, kind, name, mime, size } = result
       next = [...next, { attachment_id, kind, name, mime, size }]
       onChange?.(next)
-    } } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+    } } catch (e) { if (!left?.aborted) {setError(e instanceof Error ? e.message : String(e))} }
     finally { queued.current = null; setBusy(false); onUploadingChange?.(false) }
   }
 

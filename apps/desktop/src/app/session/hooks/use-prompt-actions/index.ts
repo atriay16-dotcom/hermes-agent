@@ -263,15 +263,18 @@ export async function uploadComposerAttachment(
 // How long an eager attach waits before it is sent again after it found the gateway socket down. A
 // phone browser drops the socket while the system file picker is in front; the redial takes about a
 // second, and the picked file is dispatched in that gap.
-const EAGER_ATTACH_RECONNECT_DELAYS_MS = [400, 800, 1_600, 3_200, 6_400]
+const EAGER_ATTACH_RECONNECT_DELAYS_MS = [400, 800, 1_600, 3_200]
 
 /** The request was refused before it was written: nothing reached the gateway, so sending it again runs it once. */
 function neverReachedGateway(error: unknown): boolean {
   return (error instanceof Error ? error.message : String(error)).includes(GATEWAY_NOT_CONNECTED_MESSAGE)
 }
 
-const isStillUploading = (id: string) =>
-  $composerAttachments.get().some(attachment => attachment.id === id && attachment.uploadState === 'uploading')
+/** This drop's own chip (not a later one with the same id) is still in the visible composer, waiting. */
+const isStillUploading = (dropped: ComposerAttachment) =>
+  $composerAttachments
+    .get()
+    .some(item => item.id === dropped.id && item.occurrenceId === dropped.occurrenceId && item.uploadState === 'uploading')
 
 interface PromptActionsOptions {
   activeSessionId: string | null
@@ -538,10 +541,18 @@ export function usePromptActions({
 
       setComposerAttachmentUploadState(attachment.id, 'uploading')
 
+      // The resend belongs to the chat the file was dropped in: once that chat is no longer the
+      // foreground one, or the chip is gone, it stops. A chip stashed with its chat's draft is
+      // released from 'uploading' so the attach starts again when the chat is reopened.
+      const waitingHere = () => activeSessionIdRef.current === sessionId && isStillUploading(attachment)
+
+      const release = () => void patchMainComposerAttachmentOccurrence(attachment, { uploadState: undefined })
+
       try {
         let uploaded: ComposerAttachment | null = null
+        let attempt = 0
 
-        for (let attempt = 0; uploaded === null; attempt += 1) {
+        for (; uploaded === null; attempt += 1) {
           try {
             uploaded = await uploadComposerAttachment(attachment, {
               backendCwd: $currentCwd.get(),
@@ -560,10 +571,18 @@ export function usePromptActions({
 
             await new Promise(resolve => setTimeout(resolve, delay))
 
-            if (!isStillUploading(attachment.id)) {
+            if (!waitingHere()) {
+              release()
+
               return
             }
           }
+        }
+
+        if (attempt > 1 && !waitingHere()) {
+          release()
+
+          return
         }
 
         // Update-only: if the user removed the chip while this was uploading,
@@ -577,7 +596,7 @@ export function usePromptActions({
         notifyError(err, copy.dropFiles)
       }
     },
-    [copy.dropFiles, requestGateway]
+    [activeSessionIdRef, copy.dropFiles, requestGateway]
   )
 
   const composerAttachments = useStore($composerAttachments)

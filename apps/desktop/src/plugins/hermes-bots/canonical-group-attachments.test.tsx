@@ -147,3 +147,20 @@ it('reports a refused upload at once without sending it again', async () => {
   expect(request).toHaveBeenCalledTimes(1)
   expect(changed).not.toHaveBeenCalled()
 })
+
+it('sends nothing more once the composer has left the room', async () => {
+  const file = new File([new Uint8Array([1])], 'notes.md', { type: 'text/markdown' })
+  request.mockImplementation(async (_route, method) => {
+    if (method !== 'groups.attachment.upload') {throw new Error('Unknown gateway method')}
+
+    throw new Error('Hermes gateway is not connected')
+  })
+  const changed = vi.fn()
+  const view = render(<form><CanonicalGroupAttachments attachments={[]} binding={binding} disabled={false} onChange={changed} /></form>)
+  fireEvent.change(view.container.querySelector('input')!, { target: { files: [file] } })
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(1))
+  view.unmount()
+  await new Promise(resolve => setTimeout(resolve, 900))
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(changed).not.toHaveBeenCalled()
+})
