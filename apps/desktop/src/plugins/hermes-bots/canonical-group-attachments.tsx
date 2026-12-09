@@ -164,18 +164,20 @@ export function CanonicalGroupAttachments({ binding, attachments, onChange, onUp
   if (readOnly) {return chips || null}
 
   return <>
-    {uploads && <><input hidden multiple onChange={e => {
+    {/* Mounted even while the room's methods are being read again: a phone browser drops the socket while its
+        file chooser is in front, and a chooser removed meanwhile drops the file picked in it without a word. */}
+    <input hidden multiple onChange={e => {
       // Snapshot before clearing the input: resetting `value` empties the live
       // FileList that the async upload still reads.
       const files = Array.from(e.target.files || [])
 
       if (files.length) {void upload(files)}
       e.currentTarget.value = '' }} ref={input} type="file" />
-    <Tip label={labels.attachFiles}>
+    {uploads && <Tip label={labels.attachFiles}>
       <Button aria-label={labels.attachFiles} className={cn(GHOST_ICON_BTN, ROOM_COMPOSER_AREAS.button)} disabled={disabled || busy} onClick={() => input.current?.click()} size="icon" type="button" variant="ghost">
         <Codicon name="add" size="0.875rem" />
       </Button>
-    </Tip></>}
+    </Tip>}
     {chips}
   </>
 }
