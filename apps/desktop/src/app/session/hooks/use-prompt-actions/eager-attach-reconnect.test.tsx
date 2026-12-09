@@ -54,11 +54,15 @@ describe('usePromptActions eager attach across a gateway reconnect', () => {
     vi.restoreAllMocks()
   })
 
-  async function mount(requestGateway: ReturnType<typeof vi.fn>, activeSessionIdRef?: MutableRefObject<string | null>) {
+  async function mount(
+    requestGateway: ReturnType<typeof vi.fn>,
+    activeSessionIdRef?: MutableRefObject<string | null>,
+    selectedStoredSessionIdRef?: MutableRefObject<string | null>
+  ) {
     let handle: HarnessHandle | null = null
     await actRender(
       <Harness activeSessionIdRef={activeSessionIdRef} onReady={h => (handle = h)} refreshSessions={async () => undefined}
-        requestGateway={requestGateway as never} />
+        requestGateway={requestGateway as never} selectedStoredSessionIdRef={selectedStoredSessionIdRef} />
     )
     await waitFor(() => expect(handle).not.toBeNull())
   }
@@ -136,6 +140,7 @@ describe('usePromptActions eager attach across a gateway reconnect', () => {
 
   it('stops when the chat is left and frees the stashed chip so it attaches on return', async () => {
     const activeSessionIdRef: MutableRefObject<string | null> = { current: RUNTIME_SESSION_ID }
+    const storedRef: MutableRefObject<string | null> = { current: 'stored-chat-a' }
     let attaches = 0
     const requestGateway = vi.fn(async (method: string) => {
       if (method !== 'file.attach') { return {} as never }
@@ -143,7 +148,7 @@ describe('usePromptActions eager attach across a gateway reconnect', () => {
       throw new Error(GATEWAY_NOT_CONNECTED_MESSAGE)
     })
 
-    await mount(requestGateway, activeSessionIdRef)
+    await mount(requestGateway, activeSessionIdRef, storedRef)
     $composerAttachments.set([FILE])
     await waitFor(() => expect($composerAttachments.get()[0]?.uploadState).toBe('uploading'))
     await waitFor(() => expect(attaches).toBe(1))
@@ -152,6 +157,7 @@ describe('usePromptActions eager attach across a gateway reconnect', () => {
     stashSessionDraft('stored-chat-a', '', $composerAttachments.get())
     $composerAttachments.set([])
     activeSessionIdRef.current = 'runtime-chat-b'
+    storedRef.current = 'stored-chat-b'
 
     await new Promise(resolve => setTimeout(resolve, 900))
     expect(attaches).toBe(1)
@@ -163,6 +169,7 @@ describe('usePromptActions eager attach across a gateway reconnect', () => {
 
   it('leaves the other chat alone when a resend started here fails after the user left', async () => {
     const activeSessionIdRef: MutableRefObject<string | null> = { current: RUNTIME_SESSION_ID }
+    const storedRef: MutableRefObject<string | null> = { current: 'stored-chat-a' }
     let attaches = 0
     const requestGateway = vi.fn(async (method: string) => {
       if (method !== 'file.attach') { return {} as never }
@@ -171,22 +178,53 @@ describe('usePromptActions eager attach across a gateway reconnect', () => {
       // The second attempt is sent while this chat is still in front, and is refused after the switch.
       if (attaches === 2) {
         stashSessionDraft('stored-chat-a', '', $composerAttachments.get())
-        $composerAttachments.set([{ ...FILE, attachedSessionId: 'runtime-chat-b', refText: '@file:notes.md' }])
+        // Chat B holds the same file, uploading on its own.
+        $composerAttachments.set([{ ...FILE, uploadState: 'uploading' as const }])
         activeSessionIdRef.current = 'runtime-chat-b'
+        storedRef.current = 'stored-chat-b'
         throw new Error('attachment refused: not allowed for this session')
       }
 
       throw new Error(GATEWAY_NOT_CONNECTED_MESSAGE)
     })
 
-    await mount(requestGateway, activeSessionIdRef)
+    await mount(requestGateway, activeSessionIdRef, storedRef)
     $composerAttachments.set([FILE])
     await waitFor(() => expect(attaches).toBe(2), { timeout: 3000 })
 
     await new Promise(resolve => setTimeout(resolve, 200))
-    expect($composerAttachments.get()[0]?.uploadState).toBeUndefined()
+    expect($composerAttachments.get()[0]?.uploadState).toBe('uploading')
     expect($notifications.get()).toEqual([])
     expect(takeSessionDraft('stored-chat-a').attachments[0]?.uploadState).toBeUndefined()
     stashSessionDraft('stored-chat-a', '', [])
+  })
+
+  it('does not put a late result on a chip that was removed and dropped again', async () => {
+    let attaches = 0
+    let finishSecond: () => void = () => {}
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method !== 'file.attach') { return {} as never }
+      attaches += 1
+
+      if (attaches === 1) { throw new Error(GATEWAY_NOT_CONNECTED_MESSAGE) }
+
+      await new Promise<void>(resolve => { finishSecond = resolve })
+
+      return ATTACHED as never
+    })
+
+    await mount(requestGateway)
+    $composerAttachments.set([FILE])
+    await waitFor(() => expect(attaches).toBe(2), { timeout: 3000 })
+
+    // While the resend is in flight the user removes the chip and drops the same file again.
+    $composerAttachments.set([])
+    $composerAttachments.set([{ ...FILE }])
+    finishSecond()
+
+    await new Promise(resolve => setTimeout(resolve, 200))
+    expect($composerAttachments.get()).toHaveLength(1)
+    expect($composerAttachments.get()[0]?.refText).toBeUndefined()
+    expect($notifications.get()).toEqual([])
   })
 })

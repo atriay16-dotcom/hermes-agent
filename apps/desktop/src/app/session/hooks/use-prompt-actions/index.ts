@@ -20,7 +20,7 @@ import {
   $composerAttachments,
   type ComposerAttachment,
   patchMainComposerAttachmentOccurrence,
-  releaseUploadingAttachment,
+  releaseStashedUpload,
   setComposerAttachmentUploadState,
   updateComposerAttachment
 } from '@/store/composer'
@@ -545,11 +545,17 @@ export function usePromptActions({
       // The resend belongs to the chat the file was dropped in: once that chat is no longer the
       // foreground one, or the chip is gone, it stops. A chip stashed with its chat's draft is
       // released from 'uploading' so the attach starts again when the chat is reopened.
-      const inItsChat = () => activeSessionIdRef.current === sessionId
+      // The chat is known by its runtime id, or by its stored id when a resume gave it a new runtime id.
+      const storedAtDrop = selectedStoredSessionIdRef.current
+
+      const inItsChat = () =>
+        activeSessionIdRef.current === sessionId ||
+        (storedAtDrop !== null && selectedStoredSessionIdRef.current === storedAtDrop)
 
       const waitingHere = () => inItsChat() && isStillUploading(attachment)
 
-      const release = () => releaseUploadingAttachment(attachment.id, attachment.occurrenceId)
+      // Only called once the user is in another chat: the visible composer is not this chip's.
+      const release = () => releaseStashedUpload(storedAtDrop, attachment.id, attachment.occurrenceId)
 
       try {
         let uploaded: ComposerAttachment | null = null
@@ -582,7 +588,7 @@ export function usePromptActions({
           }
         }
 
-        if (attempt > 1 && !inItsChat()) {
+        if (attempt > 1 && !waitingHere()) {
           release()
 
           return
@@ -607,7 +613,7 @@ export function usePromptActions({
         notifyError(err, copy.dropFiles)
       }
     },
-    [activeSessionIdRef, copy.dropFiles, requestGateway]
+    [activeSessionIdRef, copy.dropFiles, requestGateway, selectedStoredSessionIdRef]
   )
 
   const composerAttachments = useStore($composerAttachments)

@@ -348,26 +348,22 @@ const draftsBySession = new Map<string, SessionDraft>(
  * that handoff. Updating both stores is safe because occurrence ids are unique,
  * and merging into the latest object preserves concurrent staging metadata.
  */
-/** Clear `uploadState: 'uploading'` from every chip with this id and occurrence, in the visible composer and
- *  in drafts stashed with other chats. Matches by value: a stashed draft holds a clone, and a file chip
- *  dropped in the composer has no occurrence id, so object identity would miss it. */
-export function releaseUploadingAttachment(id: string, occurrenceId: string | undefined): void {
+/** Clear `uploadState: 'uploading'` from the chip with this id and occurrence in ONE chat's stashed draft,
+ *  so its attach starts again when that chat is reopened. Matches by value (a stashed draft holds a clone,
+ *  and a dropped-file chip has no occurrence id); one draft holds a given id at most once, and no other
+ *  chat's chips are touched. */
+export function releaseStashedUpload(scope: string | null | undefined, id: string, occurrenceId: string | undefined): void {
+  const key = draftKey(scope)
+  const draft = draftsBySession.get(key)
+
   const waiting = (item: ComposerAttachment) =>
     item.id === id && item.occurrenceId === occurrenceId && item.uploadState === 'uploading'
 
-  const released = (items: ComposerAttachment[]) =>
-    items.map(item => (waiting(item) ? { ...item, uploadState: undefined } : item))
-
-  const visible = $composerAttachments.get()
-
-  if (visible.some(waiting)) {
-    $composerAttachments.set(released(visible))
-  }
-
-  for (const [key, draft] of draftsBySession) {
-    if (draft.attachments.some(waiting)) {
-      draftsBySession.set(key, { ...draft, attachments: released(draft.attachments) })
-    }
+  if (draft?.attachments.some(waiting)) {
+    draftsBySession.set(key, {
+      ...draft,
+      attachments: draft.attachments.map(item => (waiting(item) ? { ...item, uploadState: undefined } : item))
+    })
   }
 }
 
