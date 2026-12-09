@@ -609,6 +609,11 @@ export function usePromptActions({
           return
         }
 
+        // A chip removed (or removed and dropped again) while this attach ran is not this failure's.
+        if (!isStillUploading(attachment)) {
+          return
+        }
+
         setComposerAttachmentUploadState(attachment.id, 'error')
         notifyError(err, copy.dropFiles)
       }

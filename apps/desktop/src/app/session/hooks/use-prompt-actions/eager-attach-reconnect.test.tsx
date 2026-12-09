@@ -227,4 +227,31 @@ describe('usePromptActions eager attach across a gateway reconnect', () => {
     expect($composerAttachments.get()[0]?.refText).toBeUndefined()
     expect($notifications.get()).toEqual([])
   })
+
+  it('does not put a late failure on a chip that was removed and dropped again', async () => {
+    let attaches = 0
+    let failSecond: () => void = () => {}
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method !== 'file.attach') { return {} as never }
+      attaches += 1
+
+      if (attaches === 1) { throw new Error(GATEWAY_NOT_CONNECTED_MESSAGE) }
+
+      await new Promise<void>(resolve => { failSecond = resolve })
+      throw new Error('attachment refused: not allowed for this session')
+    })
+
+    await mount(requestGateway)
+    $composerAttachments.set([FILE])
+    await waitFor(() => expect(attaches).toBe(2), { timeout: 3000 })
+
+    $composerAttachments.set([])
+    $composerAttachments.set([{ ...FILE }])
+    failSecond()
+
+    await new Promise(resolve => setTimeout(resolve, 200))
+    expect($composerAttachments.get()).toHaveLength(1)
+    expect($composerAttachments.get()[0]?.uploadState).toBeUndefined()
+    expect($notifications.get()).toEqual([])
+  })
 })
