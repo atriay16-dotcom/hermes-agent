@@ -164,3 +164,26 @@ it('sends nothing more once the composer has left the room', async () => {
   expect(request).toHaveBeenCalledTimes(1)
   expect(changed).not.toHaveBeenCalled()
 })
+
+it('dials the upload as a user action and waits out a backend that is still reconnecting', async () => {
+  const file = new File([new Uint8Array([5, 6])], 'packet.zip', { type: 'application/zip' })
+  const uploaded = { attachment_id: 'zip-one', kind: 'file', name: file.name, mime: file.type, size: 2 }
+  const uploadIds: string[] = []
+  const priorities: unknown[] = []
+  request.mockImplementation(async (_route, method, params, _timeout, options) => {
+    if (method !== 'groups.attachment.upload') {throw new Error('Unknown gateway method')}
+    uploadIds.push(params.upload_id)
+    priorities.push(options?.spawnPriority)
+
+    if (uploadIds.length === 1) {throw new Error('Backend for "reviewer" is reconnecting; retry after it settles.')}
+
+    return { ...uploaded }
+  })
+  const changed = vi.fn()
+  const view = render(<form><CanonicalGroupAttachments attachments={[]} binding={binding} disabled={false} onChange={changed} /></form>)
+  fireEvent.change(view.container.querySelector('input')!, { target: { files: [file] } })
+  await waitFor(() => expect(changed).toHaveBeenCalledWith([uploaded]), { timeout: 4000 })
+  expect(uploadIds).toHaveLength(2)
+  expect(uploadIds[1]).toBe(uploadIds[0])
+  expect(priorities).toEqual(['foreground', 'foreground'])
+})

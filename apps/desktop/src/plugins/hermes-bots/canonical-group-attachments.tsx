@@ -22,7 +22,7 @@ export async function fetchCanonicalGroupAttachment(binding: CanonicalGroupBindi
 // How long an upload waits before it is sent again after the room's socket was found down. A phone
 // browser drops the socket while the system file picker is in front and redials in about a second.
 const UPLOAD_RECONNECT_DELAYS_MS = [400, 800, 1_600, 3_200]
-const SOCKET_DOWN_RE = /not connected|connection closed/i
+const SOCKET_DOWN_RE = /not connected|connection closed|is reconnecting|gateway unavailable/i
 
 /** One upload, sent again with the SAME `upload_id` (the room stores one attachment per id) while its
  *  socket is down. `left` is the room's own lifetime: nothing is sent once the composer has left it. */
@@ -120,7 +120,9 @@ export function CanonicalGroupAttachments({ binding, attachments, onChange, onUp
         mime: file.type || 'application/octet-stream', data_base64: data
       }
 
-      const result = await uploadAcrossReconnect(() => canonicalGroupRequest<Attachment>(binding, 'groups.attachment.upload', params), left)
+      // Picking a file is the user's own action: dial at once rather than wait out a background cool-down.
+      const result = await uploadAcrossReconnect(
+        () => canonicalGroupRequest<Attachment>(binding, 'groups.attachment.upload', params, { spawnPriority: 'foreground' }), left)
 
       // Upload receipts include storage metadata; Send accepts only the manifest.
       const { attachment_id, kind, name, mime, size } = result
