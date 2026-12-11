@@ -28,6 +28,7 @@ import { serverOwnsComposerQueue } from '@/store/composer-queue'
 import { resetSessionBackground } from '@/store/composer-status'
 import { confirm } from '@/store/confirm'
 import { holdPrompt } from '@/store/held-prompt'
+import { noteDesktopChatSession } from '@/store/native-notifications'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import { clearPreviewArtifacts } from '@/store/preview-status'
 import { isReadOnlyRuntimeId, isStoredTranscriptReadOnly } from '@/store/read-only-transcript'
@@ -1030,6 +1031,8 @@ export function usePromptActions({
           }
 
           if (result?.status === 'redirected') {
+            noteDesktopChatSession(id)
+
             if (mode === 'interrupt') {
               flushStreamDeltas(id)
               updateSessionState(id, state => sealAcceptedCorrection(state, messageId))
@@ -1041,6 +1044,8 @@ export function usePromptActions({
           }
 
           if (result?.status === 'queued') {
+            noteDesktopChatSession(id)
+
             // A redirect queued in the build window is the next turn; an
             // accepted steer joins this one after its running tool.
             if (mode === 'steer') {
@@ -1173,8 +1178,10 @@ export function usePromptActions({
       confirmDeepTruncate?: boolean,
       submissionId?: string,
       attachmentRefs?: readonly string[]
-    ) =>
-      runRewindSubmit(
+    ) => {
+      noteDesktopChatSession(sessionId)
+
+      return runRewindSubmit(
         requestGateway,
         sessionId,
         text,
@@ -1184,6 +1191,7 @@ export function usePromptActions({
         {
           storedSessionId: selectedStoredSessionIdRef.current,
           onSessionRecovered: recoveredId => {
+            noteDesktopChatSession(recoveredId)
             activeSessionIdRef.current = recoveredId
             setActiveSessionId(recoveredId)
           }
@@ -1194,7 +1202,8 @@ export function usePromptActions({
         confirmDeepTruncate,
         submissionId,
         attachmentRefs
-      ),
+      )
+    },
     [activeSessionIdRef, requestGateway, selectedStoredSessionIdRef]
   )
 
