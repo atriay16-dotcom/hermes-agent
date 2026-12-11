@@ -421,13 +421,17 @@ def _run_card_turn(agent, context, prompt, history, **author):
     """One card turn, then each /steer it handed back (``pending_steer``) as the next turn on this
     task, as the person's literal text, while this frame's bound claim is live. Taken off the result
     before its turn runs, so a turn that raises never delivers it twice. With the claim gone the
-    steer stays on the returned result: never run under an unprovable claim, never overwritten."""
+    steer stays on the returned result: never run under an unprovable claim, never overwritten.
+    A steer turn keeps the card turn's author: its source cannot be proven (any comment on the task,
+    including another worker's cross-task note, is steered in as an operator note), so it must not
+    run as an unknown author that may write memory and skills as the person's own turn."""
     result = agent.run_conversation(prompt, conversation_history=history, **author)
     while _holds_steer(result):
         if not _bound_claim_is_live(context):
             return result
         steer = str(result.pop('pending_steer')).strip()
-        result = agent.run_conversation(steer, conversation_history=result.get('messages') or _stored_conversation(agent))
+        result = agent.run_conversation(steer, conversation_history=result.get('messages') or _stored_conversation(agent),
+                                        **author)
     return result
 
 

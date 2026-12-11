@@ -22,7 +22,9 @@ def test_plain_card_turn_delivers_the_handed_back_steer(tmp_path, monkeypatch):
     assert [call[0] for call in agent.calls][1:] == ["/help"]
     assert agent.calls[1][1] == DONE["messages"]  # continues the same conversation
     assert result["final_response"] == "steered" and "pending_steer" not in result
-    assert agent.authors[1] is None  # the person's turn, not the dispatcher's
+    # Fork (memory author guard): a steer's source cannot be proven (a cross-task comment from another worker
+    # arrives the same way), so it keeps the card's dispatcher author; see test_kanban_steer_turn_author.py.
+    assert agent.authors[1] == session_kanban.KANBAN_TURN_AUTHOR
     assert session_kanban.worker_exit_code(path, context) == 0
 
 
