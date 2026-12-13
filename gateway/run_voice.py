@@ -382,6 +382,26 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
         return name if isinstance(name, str) and name else None
 
     @staticmethod
+    def _voice_speaker_is_bot(adapter, client, member, user_id: int, joined: Optional[SessionSource]) -> bool:
+        """Whether a voice-channel speaker is a bot, as a typed message from them would say
+        (``is_automated_message``: ``author.bot``), or the adapter's ``bot_users`` lists them. The cached
+        member decides, else the cached user. A speaker neither cache knows keeps the flag bound at
+        ``/voice join`` only when they are the join invoker (*joined*); any other unknown speaker counts
+        as a bot: a voice nobody can identify must not run as a person's turn (the memory author guard
+        reads this flag as the turn's author)."""
+        from gateway.bot_loop_guard import configured_bot_user
+        if configured_bot_user(getattr(adapter, "config", None), str(user_id)):
+            return True
+        known = member
+        if known is None and callable(get_user := getattr(client, "get_user", None)):
+            known = get_user(int(user_id))
+        if known is not None:
+            return bool(getattr(known, "bot", False))
+        if joined is not None and joined.user_id == str(user_id):
+            return bool(joined.is_bot)
+        return True
+
+    @staticmethod
     def _voice_input_source(adapter, guild_id: int, user_id: int, text_ch_id) -> SessionSource:
         """Bound text channel's own source when available (voice shares the text conversation's
         session), else a synthetic one."""
@@ -400,6 +420,8 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
             if user_name is None and source.user_id == str(user_id):
                 user_name = source.user_name
             user_name = user_name or GatewayVoiceMixin._cached_user_display_name(client, user_id)
+            # The bound source carries the join invoker's bot flag: each speaker gets their own.
+            source.is_bot = GatewayVoiceMixin._voice_speaker_is_bot(adapter, client, member, user_id, source)
             source.user_id, source.user_name = str(user_id), user_name or str(user_id)
             # The bound source is the `/voice join` message's; its id is not this turn's trigger
             # (run.py exports it as HERMES_SESSION_MESSAGE_ID for reply anchoring).
@@ -415,7 +437,8 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
             source = adapter.build_source(
                 chat_id=str(text_ch_id), chat_type="thread" if thread_id else "group", user_id=str(user_id),
                 user_name=user_name or str(user_id), thread_id=thread_id, guild_id=str(guild_id),
-                parent_chat_id=parent_id)
+                parent_chat_id=parent_id,
+                is_bot=GatewayVoiceMixin._voice_speaker_is_bot(adapter, client, member, user_id, None))
         # The stored source is a join-time copy; a typed message reads the channel's current name and
         # topic, so a rename or topic edit would otherwise flip the pinned prompt on every switch.
         if channel is not None and callable(labels := getattr(adapter, "_guild_channel_labels", None)):
