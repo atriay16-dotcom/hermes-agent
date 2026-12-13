@@ -3,8 +3,9 @@
 The voice source is rebuilt per utterance from the ``/voice join`` copy (or built fresh after a
 programmatic join). It used to keep the join invoker's ``is_bot`` (or the default False), so another
 bot speaking in the channel, or a live-voice hand-off attributed to it, ran as a person's turn: the
-memory author guard then let that turn write memory and skills. An unidentifiable speaker counts as
-a bot.
+memory author guard then let that turn write memory and skills. A speaker no cache knows is a bot only
+as the join invoker of a bot's ``/voice join``; otherwise they stay a person (the flag also feeds the
+bot-loop guard, which would drop a real person's later utterances).
 """
 
 from __future__ import annotations
@@ -44,10 +45,15 @@ def _adapter(monkeypatch: pytest.MonkeyPatch, *, joined_by=_HUMAN, members=None,
     adapter._voice_text_channels = {1: _CHANNEL}
     adapter._voice_sources = {}
     if joined_by is not None:
-        adapter._voice_sources = {1: adapter.build_source(
-            chat_id=str(_CHANNEL), chat_type="group", user_id=str(joined_by.id), user_name=joined_by.display_name,
-            guild_id="1", is_bot=bool(joined_by.bot)).to_dict()}
+        _join(adapter, joined_by)
     return adapter
+
+
+def _join(adapter, user) -> None:
+    """Bind what the ``/voice join`` handler stores for *user*'s message (``_voice_join_binding``)."""
+    adapter._voice_sources = {1: gateway_run.GatewayRunner._voice_join_binding(adapter.build_source(
+        chat_id=str(_CHANNEL), chat_type="group", user_id=str(user.id), user_name=user.display_name,
+        guild_id="1", is_bot=bool(user.bot)))}
 
 
 def _source(adapter, user_id: int):
@@ -73,12 +79,15 @@ def test_member_cache_miss_uses_the_cached_user(monkeypatch) -> None:
     assert _source(adapter, _HUMAN.id).is_bot is False
 
 
-@pytest.mark.parametrize("joined_by", [_HUMAN, None], ids=["voice-join-binding", "programmatic-join"])
-def test_an_unidentifiable_speaker_counts_as_a_bot_except_the_join_invoker(monkeypatch, joined_by) -> None:
-    adapter = _adapter(monkeypatch, joined_by=joined_by, members={}, users={})
-    assert _source(adapter, 555).is_bot is True
-    # The invoker's own flag was bound from their `/voice join` message.
-    assert _source(adapter, _HUMAN.id).is_bot is (joined_by is None)
+@pytest.mark.parametrize("joined_by", [_HUMAN, _BOT, None], ids=["person-joined", "bot-joined", "programmatic-join"])
+def test_a_speaker_no_cache_knows_is_a_bot_only_as_the_invoker_of_a_bots_join(monkeypatch, joined_by) -> None:
+    adapter = _adapter(monkeypatch, joined_by=joined_by)
+    adapter._client.get_guild = lambda _id: SimpleNamespace(get_member=lambda _uid: None)  # both caches miss
+    # The invoker's own flag was bound from their `/voice join` message and survives the stored copy.
+    assert _source(adapter, _BOT.id).is_bot is (joined_by is _BOT)
+    assert _source(adapter, _HUMAN.id).is_bot is False
+    # Anyone else unidentified stays a person: a bot flag would feed the bot-loop guard and drop them.
+    assert _source(adapter, 555).is_bot is False
 
 
 def test_configured_bot_users_mark_the_speaker(monkeypatch) -> None:

@@ -284,7 +284,7 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
             adapter.discard_pending_voice_input(guild_id)
         adapter._voice_text_channels[guild_id] = text_channel_id
         if hasattr(adapter, "_voice_sources"):
-            adapter._voice_sources[guild_id] = event.source.to_dict()
+            adapter._voice_sources[guild_id] = self._voice_join_binding(event.source)
         self._apply_voice_mode(adapter, self._voice_key_for_source(event.source),
                                event.source.chat_id, "all")
         # Say which voice pipeline actually engaged: Grok Voice falls back to classic silently
@@ -382,13 +382,20 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
         return name if isinstance(name, str) and name else None
 
     @staticmethod
-    def _voice_speaker_is_bot(adapter, client, member, user_id: int, joined: Optional[SessionSource]) -> bool:
+    def _voice_join_binding(source: SessionSource) -> dict:
+        """The source data ``/voice join`` binds for the guild. ``to_dict()`` drops ``is_bot``: the
+        invoker's flag is kept beside it for ``_voice_speaker_is_bot``."""
+        return {**source.to_dict(), "is_bot": bool(source.is_bot)}
+
+    @staticmethod
+    def _voice_speaker_is_bot(adapter, client, member, user_id: int, joined: Optional[dict]) -> bool:
         """Whether a voice-channel speaker is a bot, as a typed message from them would say
-        (``is_automated_message``: ``author.bot``), or the adapter's ``bot_users`` lists them. The cached
-        member decides, else the cached user. A speaker neither cache knows keeps the flag bound at
-        ``/voice join`` only when they are the join invoker (*joined*); any other unknown speaker counts
-        as a bot: a voice nobody can identify must not run as a person's turn (the memory author guard
-        reads this flag as the turn's author)."""
+        (``is_automated_message``: ``author.bot``), or the adapter's ``bot_users`` lists them; the memory
+        author guard reads this flag as the turn's author. The cached member decides, else the cached
+        user. A speaker neither cache knows is a bot only when they are the ``/voice join`` invoker and
+        that message was a bot's (*joined*: the bound source data, which carries the invoker's flag).
+        Any other unidentified speaker stays a person, as before: the flag also feeds the bot-loop guard,
+        which would drop a real person's later utterances as bot-to-bot traffic."""
         from gateway.bot_loop_guard import configured_bot_user
         if configured_bot_user(getattr(adapter, "config", None), str(user_id)):
             return True
@@ -397,9 +404,7 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
             known = get_user(int(user_id))
         if known is not None:
             return bool(getattr(known, "bot", False))
-        if joined is not None and joined.user_id == str(user_id):
-            return bool(joined.is_bot)
-        return True
+        return bool(joined and str(joined.get("user_id")) == str(user_id) and joined.get("is_bot"))
 
     @staticmethod
     def _voice_input_source(adapter, guild_id: int, user_id: int, text_ch_id) -> SessionSource:
@@ -421,7 +426,7 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
                 user_name = source.user_name
             user_name = user_name or GatewayVoiceMixin._cached_user_display_name(client, user_id)
             # The bound source carries the join invoker's bot flag: each speaker gets their own.
-            source.is_bot = GatewayVoiceMixin._voice_speaker_is_bot(adapter, client, member, user_id, source)
+            source.is_bot = GatewayVoiceMixin._voice_speaker_is_bot(adapter, client, member, user_id, source_data)
             source.user_id, source.user_name = str(user_id), user_name or str(user_id)
             # The bound source is the `/voice join` message's; its id is not this turn's trigger
             # (run.py exports it as HERMES_SESSION_MESSAGE_ID for reply anchoring).
