@@ -13,6 +13,7 @@ import { isSlashCommandText, pathLabel } from '@/lib/chat-runtime'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
+import { isGatewayStagedKind, isMediaAttachmentKind } from '@/lib/media-attachments'
 import { setMutableRef } from '@/lib/mutable-ref'
 import { normalize } from '@/lib/text'
 import type { VoiceAside } from '@/lib/voice-aside'
@@ -62,6 +63,7 @@ import type {
 import type { CreateBackendSessionForSend } from '../use-session-actions/create-overrides'
 import type { BranchTarget } from '../use-session-actions/options'
 
+import { uploadComposerMedia } from './attach-media'
 import {
   appendMidTurnUserMessage,
   applyBranchVisibility,
@@ -214,6 +216,10 @@ export async function uploadComposerAttachment(
   }
 
   const uploadBytes = !stagedUpload && (remote || attachmentPathNeedsUpload(path, backendCwd, terminalBackend))
+
+  if (isMediaAttachmentKind(attachment.kind)) {
+    return uploadComposerMedia(attachment, { ...opts, destination, label, path, requestGateway, uploadBytes })
+  }
 
   if (attachment.kind === 'image' && serverOwnsComposerQueue(storedSessionId ?? opts.sessionId)) {
     // Pin HTTP to the same owner before the native byte read yields. Images
@@ -543,7 +549,7 @@ export function usePromptActions({
           continue
         }
 
-        if (attachment.kind === 'image' || attachment.kind === 'file') {
+        if (isGatewayStagedKind(attachment.kind)) {
           const nextAttachment = await uploadComposerAttachment(attachment, {
             backendCwd,
             remote,
@@ -1421,7 +1427,9 @@ export function usePromptActions({
           plan.truncateRowId,
           plan.sourceText,
           durableRowIdsForRebind(messages),
-          true
+          true,
+          undefined,
+          plan.attachmentRefs
         )
 
         applySurvivorRowIds(sessionId, survivorRowIds)
@@ -1458,7 +1466,9 @@ export function usePromptActions({
                 retryPlan.truncateRowId,
                 retryPlan.sourceText,
                 durableRowIdsForRebind(refreshed),
-                true
+                true,
+                undefined,
+                retryPlan.attachmentRefs
               )
 
               applySurvivorRowIds(sessionId, survivorRowIds)
@@ -1600,7 +1610,9 @@ export function usePromptActions({
           retryPlan.truncateRowId,
           retryPlan.sourceText,
           durableRowIdsForRebind(target),
-          surfacedConfirmed
+          surfacedConfirmed,
+          undefined,
+          retryPlan.attachmentRefs
         )
 
         applySurvivorRowIds(sessionId, survivorRowIds)
@@ -1691,7 +1703,9 @@ export function usePromptActions({
           plan.truncateRowId,
           plan.sourceText,
           durableRowIdsForRebind(messages),
-          plan.confirmDeepTruncate
+          plan.confirmDeepTruncate,
+          undefined,
+          plan.attachmentRefs
         )
 
         applySurvivorRowIds(sessionId, survivorRowIds)
