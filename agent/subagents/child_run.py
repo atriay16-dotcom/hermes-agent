@@ -45,6 +45,13 @@ _HEARTBEAT_STALE_CYCLES_IN_TOOL = 40  # 1200s stuck on same tool → stale
 _STALE_RESULT_GRACE_SECONDS = 2.0
 
 
+def _child_author(child: Any) -> dict[str, Any]:
+    """``run_conversation``'s ``turn_author`` for a child a bot's turn delegated (``spawn._build_child_agent``), else
+    nothing. Unbound, the child would write skills, and leave processes behind, as the person's own turn."""
+    author = getattr(child, "_delegate_turn_author", None)
+    return {"turn_author": dict(author)} if isinstance(author, dict) else {}
+
+
 def _kernel_owner_session_id(child: Any) -> str:
     """The child's session id when this delegation first entered it: its execute_code kernels are keyed
     by it. Compression rotates ``child.session_id`` mid-run, so reading it again at a retry turn or at
@@ -677,7 +684,7 @@ def _validate_child_output_schema(
             _retry_result = child.run_conversation(
                 user_message=_retry_prompt,
                 task_id=child_task_id,
-                stream_callback=relay_child_text, conversation_history=_history,
+                stream_callback=relay_child_text, conversation_history=_history, **_child_author(child),
             )
     except Exception as _retry_exc:
         logger.warning("Subagent %d schema-retry turn failed: %s", task_index, _retry_exc)
@@ -1183,6 +1190,7 @@ class _ChildRun:
             ):
                 return child.run_conversation(
                     user_message=user_message, task_id=self.child_task_id, stream_callback=self.relay_text, **resume,
+                    **_child_author(child),
                 )
 
         future = executor.submit(contextvars.copy_context().run, _run_with_thread_capture)

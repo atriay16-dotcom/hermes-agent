@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional
 
 from hermes_cli.config import get_hermes_home
 from agent.redaction.exact_stream import ExactValueStreamScrubber
+from agent.turn_author import current_bot_author
 
 from gateway.systemd_scope import (
     _IS_LINUX, _build_systemd_scope_argv, _is_supervised_gateway_process, _stop_systemd_unit,
@@ -170,6 +171,7 @@ class ProcessSession:
     # Session-db id of the spawning conversation; lets the gateway drop completions whose
     # session was closed at a user boundary (/new) instead of injecting into the NEW one.
     parent_session_id: str = ""
+    turn_author: Optional[dict[str, Any]] = None  # the bot whose turn spawned it; None for a person's
     notify_on_complete: bool = False            # Queue agent notification on exit
     completion_output_chars: int = 0            # Output chars the completion carries; 0 = COMPLETION_OUTPUT_CHARS
     watch_patterns: list[str] = field(default_factory=list)
@@ -250,7 +252,7 @@ _CHECKPOINT_FIELDS = (
     "started_at", "task_id", "owner_task_id", "session_key",
     *(f"watcher_{k}" for k in _WATCHER_ROUTE_KEYS), "watcher_interval",
     "parent_session_id", "notify_on_complete", "completion_output_chars", "watch_patterns",
-    "heartbeat_seconds", "persist_on_release", "output_log")
+    "heartbeat_seconds", "persist_on_release", "output_log", "turn_author")
 _CHECKPOINT_DEFAULTS = {
     f.name: ([] if f.name == "watch_patterns" else f.default)
     for f in ProcessSession.__dataclass_fields__.values()
@@ -491,6 +493,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             **producer_fields(session.sandbox_key),
             "command": session.command,
             **{key: getattr(session, f"watcher_{key}") for key in _WATCHER_ROUTE_KEYS},
+            **({"turn_author": dict(session.turn_author)} if session.turn_author else {}),
         }
 
     @staticmethod
@@ -688,7 +691,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         return ProcessSession(
             id=f"proc_{uuid.uuid4().hex[:12]}", command=command, task_id=task_id,
             owner_task_id=owner_task_id, session_key=session_key, cwd=cwd, sandbox_key=current_sandbox_key(),
-            parent_session_id=get_session_env("HERMES_SESSION_ID", ""),
+            parent_session_id=get_session_env("HERMES_SESSION_ID", ""), turn_author=current_bot_author(),
             wsl_chain=_is_wsl_launcher_command(command),
             started_at=time.time(), **extra)
 
@@ -1180,6 +1183,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             **producer_fields(session.sandbox_key),
             "command": session.command,
             **({"handoff_note": session.handoff_note} if session.handoff_note else {}),
+            **({"turn_author": dict(session.turn_author)} if session.turn_author else {}),
             **self._exit_fields(session),
             # A consumer that relays the output (a bot DM's reply) must know it is not whole.
             **_completion_output(session),

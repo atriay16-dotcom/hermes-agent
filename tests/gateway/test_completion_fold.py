@@ -32,10 +32,10 @@ async def _discord_session(tmp_path, monkeypatch):
     sid = runner.session_store.peek_session_id(route)
     owner = authority.logical_owner(sid)
 
-    async def complete(name):
+    async def complete(name, **extra):
         evt = {'type': 'completion', 'session_id': name, 'started_at': 1.0, 'session_key': route, 'parent_session_id': sid,
                'platform': 'discord', 'chat_type': 'dm', 'chat_id': '42', 'user_id': '42',
-               'exit_code': 0, 'output': f'{name} output'}
+               'exit_code': 0, 'output': f'{name} output', **extra}
         assert await runner._inject_watch_notification(f'[IMPORTANT: {name} finished]', evt) is True
 
     async def tick(name):
@@ -112,5 +112,29 @@ async def test_a_messaging_chat_drops_a_batch_only_once_every_result_was_read(tm
         process_registry._completion_consumed.add('proc_b')
         assert await withdraw_read_completions(authority, queued()) is True
         assert [row.payload['text'] for row in queued()] == ['running turn']
+    finally:
+        authority.persistence.close()
+
+
+@pytest.mark.asyncio
+async def test_a_bots_completion_keeps_its_own_turn_and_author(tmp_path, monkeypatch):
+    """One admitted turn has one author: a bot's result never folds with a person's, in either order."""
+    bot = {'id': 'bot:peer', 'name': 'Peer', 'is_bot': True}
+    authority, _human, complete, queued = await _discord_session(tmp_path, monkeypatch)
+    try:
+        await complete('proc_a')
+        await complete('proc_bot1', turn_author=bot)
+        await complete('proc_bot2', turn_author=bot)  # the same bot's results still fold
+        await complete('proc_b')
+        rows = [admission_row(row) for row in queued()][1:]
+        native = [row['payload']['native_text_v1']['automation'] for row in rows]
+        assert [descriptor.get('turn_author') for descriptor in native] == [None, bot, None]
+        assert 'proc_bot1 finished' in rows[1]['payload']['text'] and 'proc_bot2 finished' in rows[1]['payload']['text']
+        assert not any('proc_bot' in row['payload']['text'] for row in (rows[0], rows[2]))
+        from gateway.session_envelope import restore_native
+        from gateway.session_ingress import row_turn_author
+        restored = [restore_native(row['payload'], authority.runner).metadata.get('turn_author') for row in rows]
+        assert restored == [None, bot, None]  # what ``execute_admission`` binds for the turn
+        assert row_turn_author(None, rows[1]) == bot
     finally:
         authority.persistence.close()

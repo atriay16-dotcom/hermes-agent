@@ -166,7 +166,8 @@ def _waiting_completion(authority, evt, event):
         return None
     descriptor = _descriptor(tail.payload)
     if (descriptor.get('notification_category', 'result') != event.metadata.get('notification_category', 'result')
-            or descriptor.get('display_kind') != event.metadata.get('display_kind')):
+            or descriptor.get('display_kind') != event.metadata.get('display_kind')
+            or descriptor.get('turn_author') != event.metadata.get('turn_author')):  # one turn, one author
         return None
     return {**admission_row(tail), '_skip': skip}
 
@@ -399,6 +400,18 @@ def automation_notification_metadata(metadata):
         {'presentation': metadata['presentation']} if 'presentation' in metadata else {})
 
 
+def automation_author(metadata):
+    """The producer's turn author, validated, for the stored descriptor and the restored event; ``{}`` for none,
+    so a row without one keeps its fingerprint. Dropped, a bot's result would run as the chat's person."""
+    if metadata.get('turn_author') is None:
+        return {}
+    from agent.turn_author import parse_turn_author
+    author = parse_turn_author(metadata['turn_author'])
+    if author is None:
+        raise AuthorityRefusal('invalid_params')
+    return {'turn_author': author}
+
+
 _DISPLAY_TEXT_LIMIT = 2000
 
 
@@ -551,7 +564,7 @@ def snapshot_automation(authority, adapter, event, identity):
             or set(event.metadata) - _AUTOMATION_METADATA):
         raise AuthorityRefusal('invalid_params')
     notification = (automation_notification_metadata(event.metadata) | automation_display_metadata(event.metadata)
-                    | _tick_metadata(event.metadata))
+                    | _tick_metadata(event.metadata) | automation_author(event.metadata))
     entry = _owner(runner, event, authority)
     from gateway.session_detached import detached_route_of
     if event.source.platform == Platform.LOCAL or detached_route_of(event.source):
@@ -704,11 +717,7 @@ def snapshot_local_automation(authority, adapter, event, identity, entry):
         if event.metadata['completion_resumes_parent'] is not True:
             raise AuthorityRefusal('invalid_params')
         descriptor['resumes_parent'] = True
-    if event.metadata.get('turn_author') is not None:
-        from agent.turn_author import parse_turn_author
-        descriptor['turn_author'] = parse_turn_author(event.metadata['turn_author'])
-        if descriptor['turn_author'] is None:
-            raise AuthorityRefusal('invalid_params')
+    descriptor.update(automation_author(event.metadata))
     if event.metadata.get('automation_identities'):
         descriptor['identities'] = sorted(set(event.metadata['automation_identities']))
     if getattr(event, '_heartbeat_session_id', None):
@@ -747,8 +756,7 @@ def restore_local_automation(authority, ref, row):
             'gateway_session_id': entry.session_id})
     event.metadata.update(automation_notification_metadata(descriptor))
     event.metadata.update(automation_display_metadata(descriptor))
-    if descriptor.get('turn_author') is not None:
-        event.metadata['turn_author'] = deepcopy(descriptor['turn_author'])
+    event.metadata.update(automation_author(descriptor))
     if descriptor.get('heartbeat'):
         event._heartbeat_session_id = descriptor['heartbeat']
     return restore_origin(event, descriptor)

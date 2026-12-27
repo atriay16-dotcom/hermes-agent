@@ -118,6 +118,14 @@ def current_turn_author(fallback: Any = None) -> Optional[dict[str, Any]]:
     return None if author is None else dict(author)
 
 
+def current_bot_author() -> Optional[dict[str, Any]]:
+    """The bot whose turn runs in this context, else None. What such a turn leaves running (a process, a
+    subagent) is stamped with it at the start, on the turn's own thread: its result comes back later as a turn
+    of its own, which must not run as the person's."""
+    author = current_turn_author()
+    return author if author and author["is_bot"] else None
+
+
 def turn_author_from_env(environ: Mapping[str, str] = os.environ) -> Optional[dict[str, Any]]:
     """The author the dispatcher placed in ``HERMES_TURN_AUTHOR``, or None."""
     return parse_turn_author(environ.get(TURN_AUTHOR_ENV))

@@ -335,6 +335,9 @@ def row_turn_author(policy, row):
         author = (payload.get(key) or {}).get('turn_author')
         if author is not None:
             return author
+    author = ((payload.get('native_text_v1') or {}).get('automation') or {}).get('turn_author')
+    if author is not None:  # a result a bot's turn left behind, delivered to a messaging chat
+        return author
     from gateway.session_a2a import forward_author
     return forward_author(policy)
 

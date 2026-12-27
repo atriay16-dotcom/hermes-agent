@@ -43,6 +43,7 @@ _PARENT_EVENT_FIELDS = frozenset(
         "scope_id",
         "user_id",
         "user_name",
+        "turn_author",
         "dispatched_at",
         "completed_at",
     }

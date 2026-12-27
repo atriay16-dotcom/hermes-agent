@@ -366,8 +366,10 @@ def _resume(record: dict[str, Any], unit: dict[str, Any], start: Callable[..., O
         if superseded:
             logger.info("Subagent %s will not resume automatically: %s", sid, superseded)
         return "superseded" if superseded else None
+    from agent.turn_author import bound_turn_author
     try:
-        error = start(claimed, unit, resume_message(claimed))
+        with bound_turn_author((unit.get("task") or {}).get("turn_author")):  # the bot that delegated it, if one did
+            error = start(claimed, unit, resume_message(claimed))
     except Exception as exc:  # health: allow BLE001 -- one record's failure must not stop the tick
         logger.warning("automatic resume of subagent %s failed", sid, exc_info=True)
         error = f"{type(exc).__name__}: {exc}"
@@ -447,7 +449,7 @@ def gave_up_delegation_id(unit_id: Any, sid: str) -> str:
 def _gave_up_completion(record: dict[str, Any], reason: str, row: dict[str, Any]) -> tuple[dict, dict]:
     """``(event, result)`` of the ONE failed completion, on the route of the unit that reported the last stop, with
     the child's last summary and transcript tail."""
-    from agent.subagents.background import _ROUTING_KEYS, completion_event
+    from agent.subagents.background import _EVENT_ORIGIN_KEYS, completion_event
     from agent.subagents.recovery_hints import transcript_tails
     sid = record["subagent_id"]
     task, prior = row.get("task") or {}, row.get("result") or {}
@@ -467,7 +469,7 @@ def _gave_up_completion(record: dict[str, Any], reason: str, row: dict[str, Any]
             "origin_session_id": row.get("origin_session_id") or "", "is_batch": True,
             **{k: task.get(k) for k in ("goal", "goals", "context", "toolsets", "role", "model")},
             "dispatched_at": row.get("dispatched_at"), "completed_at": time.time(),
-            **{k: task[k] for k in _ROUTING_KEYS if task.get(k)}}
+            **{k: task[k] for k in _EVENT_ORIGIN_KEYS if task.get(k)}}
     evt, result, _silent = completion_event(unit, {"results": [entry], "error": None}, "failed")
     return evt, result
 

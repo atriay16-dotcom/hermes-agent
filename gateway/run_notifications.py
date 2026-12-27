@@ -180,7 +180,7 @@ def _watch_notification_metadata(evt: dict, source) -> dict[str, Any]:
     requester_user_id = str(evt.get("user_id") or "").strip()
     if requester_user_id:
         metadata["requester_user_id"] = requester_user_id
-    if author := evt.get("turn_author"):  # a hook wake fired by a bot's turn (agent/shell_hooks/rewake.py)
+    if author := evt.get("turn_author"):  # started by a bot's turn: a hook wake, a process, a delegation
         metadata["turn_author"] = dict(author)
     if completion_ids := evt.get("completion_ids"):
         metadata["gateway_completion_ids"] = list(completion_ids)
@@ -191,7 +191,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
     """Process/completion/update notifications, media delivery and async-delegation delivery for GatewayRunner."""
 
     # Coalescing keys: process completions (short-window fan-in) and async delegations (+ parent session).
-    _COMPLETION_BATCH_KEY_FIELDS = ("session_key", "platform", "chat_type", "chat_id", "thread_id", "user_id")
+    _COMPLETION_BATCH_KEY_FIELDS = ("session_key", "platform", "chat_type", "chat_id", "thread_id", "user_id", "turn_author")
     _ASYNC_GROUP_KEY_FIELDS = ("session_key", "parent_session_id", "task_failure_notice", *_COMPLETION_BATCH_KEY_FIELDS[1:])
 
     @dataclasses.dataclass
@@ -952,10 +952,10 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             # Non-push adapter (api_server): its chat_id IS the raw session id, so handle_message would
             # key the wake under a build_session_key() that never matches — self-post instead.
             raw_sid = str(evt.get("origin_session_id") or "").strip() or str(source.chat_id or "")
-            if evt.get("turn_author"):
-                # The self-post carries no author, so a bot's wake would run as the person. No API turn can
+            if evt.get("turn_author") and evt.get("type") != "async_delegation":  # (that one is a row, not a turn)
+                # The self-post carries no author, so a bot's notice would run as the person. No API turn can
                 # start one (its session takes no async delivery); drop it if that ever changes.
-                logger.warning("Dropped a bot's hook wake for api_server session %s", raw_sid)
+                logger.warning("Dropped a bot's %s notice for api_server session %s", evt.get("type"), raw_sid)
                 return None
             return await self._self_post_api_server(adapter, synth_text, raw_sid, evt)
         try:
@@ -1000,7 +1000,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     raise WakeNotAccepted(str(exc), reason=exc.reason) from exc
             elif metadata.get("turn_author"):
                 # Only an admitted row binds its author to the turn; without one this would run as the person.
-                raise WakeNotAccepted("a bot's hook wake needs the session authority to carry its author")
+                raise WakeNotAccepted("a bot's notice needs the session authority to carry its author")
             else:
                 await admit_internal_event(adapter, synth_event)
             return True
@@ -1823,6 +1823,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             "parent_session_id": (
                 watcher.get("parent_session_id") or getattr(session, "parent_session_id", "") or ""
             ),
+            **({"turn_author": dict(author)} if isinstance(author := getattr(session, "turn_author", None), dict) else {}),
         }
 
     def _format_process_final_message(self, session_id: str, session, notify_mode: str) -> str:

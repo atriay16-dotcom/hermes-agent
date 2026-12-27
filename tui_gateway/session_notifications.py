@@ -681,8 +681,7 @@ def _notif_dispatch_event(sid: str, session: dict, evt: dict, text: str) -> None
         from agent.completion_notices.rendering import HEARTBEAT_DISPLAY_KIND
         kwargs = {"display_kind": HEARTBEAT_DISPLAY_KIND, "display_metadata": notice_presentation()}
     elif (kind := WAKE_NOTICE_KINDS.get(evt_type)) is not None:  # the card the gateway gives a local session
-        kwargs = {"display_kind": kind.display_kind, "display_metadata": {"display_text": kind.title(evt)},
-                  **({"turn_author": evt["turn_author"]} if evt.get("turn_author") else {})}
+        kwargs = {"display_kind": kind.display_kind, "display_metadata": {"display_text": kind.title(evt)}}
     else:  # a single watch match, watch notice or completion: a producer's result, never the user's words
         kwargs = {"display_kind": INTERNAL_NOTIFICATION_DISPLAY_KIND}
     if kwargs["display_kind"] == INTERNAL_NOTIFICATION_DISPLAY_KIND:
@@ -690,6 +689,8 @@ def _notif_dispatch_event(sid: str, session: dict, evt: dict, text: str) -> None
     from agent.notification_presentation import diagnostic_process_event
     if diagnostic_process_event(evt):
         kwargs.setdefault("display_metadata", {})["notification_category"] = "diagnostic"
+    if evt.get("turn_author"):  # started by a bot's turn: its result is never the person's turn
+        kwargs["turn_author"] = evt["turn_author"]
     try:
         if not _notif_submit(f"__notif__{int(time.time() * 1000)}", sid, session, text,
                              "notification poller dispatch failed", report_ownership_refusal=False, **kwargs):
@@ -776,6 +777,7 @@ def _notif_dispatch_completions(sid, session, notifications, registry, deferred)
         if deferred is None:
             time.sleep(0.25)
         return
+    author = notifications[0][0].get("turn_author")  # one per run (``_notif_handle_ready``)
     if len(notifications) == 1 and notifications[0][0].get("type", "completion") != "completion":
         _notif_dispatch_event(sid, session, *notifications[0])
         return
@@ -799,7 +801,8 @@ def _notif_dispatch_completions(sid, session, notifications, registry, deferred)
             if not _notif_submit(f"__notif__{int(time.time() * 1000)}", sid, session, text,
                                  "completion batch dispatch failed", display_kind=PROCESS_COMPLETE_DISPLAY_KIND,
                                  report_ownership_refusal=False,
-                                 display_metadata={"display_text": batch.display_text(registry)}):
+                                 display_metadata={"display_text": batch.display_text(registry)},
+                                 **({"turn_author": author} if author else {})):
                 for event, _text, claim in claimed:
                     _notif_defer_event(event, claim,
                         deferred.append if deferred is not None else registry.completion_queue.put)
@@ -822,7 +825,8 @@ def _notif_handle_ready(sid, session, events, emitted, registry, fmt, deferred, 
     completions = []
     hand_back = deferred.append if deferred is not None else registry.completion_queue.put
     for index, event in enumerate(events):
-        if event.get("type", "completion") not in _TURN_BATCH_TYPES:
+        if (event.get("type", "completion") not in _TURN_BATCH_TYPES
+                or completions and completions[0][0].get("turn_author") != event.get("turn_author")):
             dispatch(sid, session, completions, registry, deferred)
             completions = []
         try:
@@ -862,10 +866,12 @@ def _notif_take_for_turn(sid: str, session: dict):
     try:
         with _session_profile_runtime_scope(session), drained_for(registry, owns) as mine:
             events = [e for e in mine if should_surface_notification(e)]
-            deferred += [e for e in events if e.get("type", "completion") not in _TURN_BATCH_TYPES]
+            # A bot's result never joins the person's prompt: it runs as that bot's own turn.
+            foldable = [e for e in events if e.get("type", "completion") in _TURN_BATCH_TYPES and not e.get("turn_author")]
+            deferred += [e for e in events if not any(e is f for f in foldable)]
             try:
                 _notif_handle_ready(
-                    sid, session, [e for e in events if e.get("type", "completion") in _TURN_BATCH_TYPES],
+                    sid, session, foldable,
                     session.setdefault("_notification_emitted", set()), registry, format_process_notification,
                     deferred, owned=True, dispatch=lambda _s, _ss, notes, _r, _d: noted.extend(notes))
             except Exception:  # the raising event's offer is returned; the rest is on ``deferred``

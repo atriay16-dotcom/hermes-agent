@@ -373,9 +373,11 @@ def restore_native(payload, runner=None):
             event._heartbeat_session_id = envelope['automation']['heartbeat']
         event.metadata = {'gateway_session_key': envelope['route'],
                           'gateway_session_id': envelope['automation']['owner']}
-        from gateway.session_automation import automation_display_metadata, automation_notification_metadata
+        from gateway.session_automation import (
+            automation_author, automation_display_metadata, automation_notification_metadata)
         event.metadata.update(automation_notification_metadata(envelope['automation']))
         event.metadata.update(automation_display_metadata(envelope['automation']))
+        event.metadata.update(automation_author(envelope['automation']))
         from gateway.session_automation import restore_origin
         restore_origin(event, envelope['automation'])
     event._restored_native_input = not event.internal and not event.inherit_channel_pin

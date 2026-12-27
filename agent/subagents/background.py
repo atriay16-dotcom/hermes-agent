@@ -138,6 +138,9 @@ _ACTIVE_STATES = ("running", "stalling")
 # Routing origin persisted at dispatch so a restart-recovered completion can
 # reconstruct a full SessionSource (scope_id drives relay tenant egress).
 _ROUTING_KEYS = ("scope_id", "user_id", "user_name")
+# What an event repeats from its dispatch. The bot author is a task field, not a routing one: a managed worker may
+# record it (it refuses routing keys), and a person's dispatch carries none.
+_EVENT_ORIGIN_KEYS = (*_ROUTING_KEYS, "turn_author")
 # Structured stall metadata — additive, present only on stall finalizations.
 _STALL_META_KEYS = ("stalled_after_quiet_seconds", "stall_threshold_seconds", "stall_phase", "stall_grace_seconds")
 # Private stall bookkeeping on the record -> public field in list_async_delegations().
@@ -173,14 +176,16 @@ def _ledger_reader():
 
 
 def _capture_routing_origin() -> dict[str, Any]:
-    """Snapshot scope_id/user_id/user_name on the PARENT thread (the daemon worker
+    """Snapshot scope_id/user_id/user_name and the dispatching turn's bot author on the PARENT thread (the daemon worker
     has no contextvars) so a restart-replayed completion can rebuild a SessionSource.
     Best-effort: empty values are omitted."""
+    from agent.turn_author import current_bot_author
+    author = {"turn_author": bot} if (bot := current_bot_author()) else {}
     try:
         from gateway.session_context import get_session_env
-        return {k: v for k in _ROUTING_KEYS if (v := get_session_env(f"HERMES_SESSION_{k.upper()}", ""))}
+        return author | {k: v for k in _ROUTING_KEYS if (v := get_session_env(f"HERMES_SESSION_{k.upper()}", ""))}
     except Exception:
-        return {}
+        return author
 
 
 def _dispatch_task(record: dict[str, Any]) -> dict[str, Any]:
@@ -381,7 +386,7 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
             "status": "unknown", "summary": None, "error": error, **diagnostics,
             **({"results": recovered_results} if recovered_results else {}),
             "dispatched_at": row.dispatched_at, "completed_at": now,
-            **{k: task[k] for k in _ROUTING_KEYS if task.get(k)}}
+            **{k: task[k] for k in _EVENT_ORIGIN_KEYS if task.get(k)}}
         result = {"status": "unknown", "summary": None, "error": event["error"], **diagnostics,
                   **({"results": recovered_results} if recovered_results else {})}
         # A concurrent session stop needs the original outcomes, not the notice's waiting labels.
@@ -1614,7 +1619,7 @@ def completion_event(record: dict[str, Any], result: dict[str, Any], status: str
         "model": record.get("model") if is_batch else (result.get("model") or record.get("model")),
         "status": status, **payload, "dispatched_at": dispatched_at, "completed_at": completed_at,
         **({} if is_batch else {"exit_reason": result.get("exit_reason")}),
-        **{k: record[k] for k in _ROUTING_KEYS if record.get(k)},
+        **{k: record[k] for k in _EVENT_ORIGIN_KEYS if record.get(k)},
         **{k: result[k] for k in _STALL_META_KEYS if k in result}}
     return evt, result, silent
 
@@ -1689,7 +1694,7 @@ def push_task_failure_notice(delegation_id: str, entry: dict[str, Any], *, n_tas
         "goal": snapshot.get("goal", ""), "goals": snapshot.get("goals"), "context": snapshot.get("context"),
         "toolsets": snapshot.get("toolsets"), "role": snapshot.get("role"), "model": snapshot.get("model"),
         "status": "running", "dispatched_at": snapshot.get("dispatched_at") or time.time(), "completed_at": time.time(),
-        **{k: snapshot[k] for k in _ROUTING_KEYS if snapshot.get(k)}}
+        **{k: snapshot[k] for k in _EVENT_ORIGIN_KEYS if snapshot.get(k)}}
     try:
         process_registry.completion_queue.put(evt)
     except Exception as exc:  # pragma: no cover
