@@ -109,6 +109,22 @@ def test_the_gateway_never_batches_two_authors():
         assert G._event_route_key(bot, fields) == G._event_route_key(dict(bot), fields)
 
 
+@pytest.mark.parametrize("flooder, expected", [(BOT, BOT), (None, None)])
+def test_the_flood_summary_is_the_bots_when_a_bots_process_took_part(registry, flooder, expected):
+    from terminal_backends import process_registry as pr
+    while registry._global_watch_admit(1000.0, flooder):
+        pass
+    tripped = registry.completion_queue.get_nowait()
+    assert tripped["type"] == "watch_overflow_tripped" and tripped.get("turn_author") == expected
+    after = 1001.0 + pr.WATCH_GLOBAL_COOLDOWN_SECONDS
+    assert registry._global_watch_admit(after)  # a person's match ends the cooldown
+    released = registry.completion_queue.get_nowait()
+    assert released["type"] == "watch_overflow_released" and released.get("turn_author") == expected
+    while registry._global_watch_admit(after):
+        pass
+    assert "turn_author" not in registry.completion_queue.get_nowait()  # the next flood is the person's own
+
+
 # -- The app's poller ---------------------------------------------------------------------------------------
 
 

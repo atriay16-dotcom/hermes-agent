@@ -311,6 +311,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         self._global_watch_lock = threading.Lock()
         self._global_watch_window_start = self._global_watch_tripped_until = 0.0
         self._global_watch_window_hits = self._global_watch_suppressed_during_trip = 0
+        self._global_watch_bot: Optional[dict[str, Any]] = None  # a bot among this window's or trip's matches
         # Driver-installed sinks (desktop gateway): on_output(session, chunk) streams
         # live output from reader threads; on_close(session_or_none, process_id) drops
         # a read-only terminal tab without killing the process.
@@ -451,7 +452,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         output = "\n".join(matched_lines[:20])
         if len(output) > 2000:
             output = output[:2000] + "\n...(truncated)"
-        if self._global_watch_admit(now):
+        if self._global_watch_admit(now, session.turn_author):
             notification = {
                 **self._watch_event_base(session),
                 "type": "watch_match",
@@ -505,13 +506,15 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             "platform": "", "chat_id": "", "user_id": "", "user_name": "", "thread_id": "",
         }
 
-    def _global_watch_admit(self, now: float) -> bool:
-        """True if this watch_match may pass the global breaker.
+    def _global_watch_admit(self, now: float, author: Optional[dict[str, Any]] = None) -> bool:
+        """True if this watch_match may pass the global breaker. ``author`` is the match's bot, if any: a
+        summary of matches a bot's process took part in is that bot's, never the person's turn.
         In cooldown: drop and count. Otherwise slide the rolling window; exceeding
         the cap trips the breaker for WATCH_GLOBAL_COOLDOWN_SECONDS with ONE
         "tripped" summary, and the cooldown's end emits ONE "released" summary."""
         events = []  # summary events, queued outside the lock
         with self._global_watch_lock:
+            released_for = self._global_watch_bot
             # Handle cooldown expiry first so we can emit the release summary.
             if self._global_watch_tripped_until and now >= self._global_watch_tripped_until:
                 suppressed = self._global_watch_suppressed_during_trip
@@ -523,14 +526,18 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                         "watch_overflow_released",
                         f"Watch-pattern notifications resumed. "
                         f"{suppressed} match event(s) were suppressed during the flood.",
-                        suppressed=suppressed))
+                        suppressed=suppressed, **({"turn_author": dict(released_for)} if released_for else {})))
+                self._global_watch_bot = None
             if self._global_watch_tripped_until and now < self._global_watch_tripped_until:
                 # Still in cooldown — drop and count.
                 self._global_watch_suppressed_during_trip += 1
+                self._global_watch_bot = author or self._global_watch_bot
                 admit = False
             else:
                 if now - self._global_watch_window_start >= WATCH_GLOBAL_WINDOW_SECONDS:
                     self._global_watch_window_start, self._global_watch_window_hits = now, 0
+                    self._global_watch_bot = None
+                self._global_watch_bot = author or self._global_watch_bot
                 admit = self._global_watch_window_hits < WATCH_GLOBAL_MAX_PER_WINDOW
                 if admit:
                     self._global_watch_window_hits += 1
@@ -542,7 +549,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                         f"Watch-pattern overflow: >{WATCH_GLOBAL_MAX_PER_WINDOW} "
                         f"notifications in {WATCH_GLOBAL_WINDOW_SECONDS}s across all processes. "
                         f"Suppressing further watch_match events for "
-                        f"{WATCH_GLOBAL_COOLDOWN_SECONDS}s."))
+                        f"{WATCH_GLOBAL_COOLDOWN_SECONDS}s.",
+                        **({"turn_author": dict(self._global_watch_bot)} if self._global_watch_bot else {})))
         for msg in events:
             self.completion_queue.put(msg)
         return admit
