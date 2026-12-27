@@ -308,6 +308,22 @@ def test_next_turns_review_coalesces_over_a_requeued_one_with_its_own_author(pre
         (BOT, SNAPSHOT), (HUMAN, human_snapshot)]
 
 
+def test_a_bots_pending_scope_never_joins_the_humans_review(idle_queue):
+    """Reviews of one author pool their scopes; a bot's pending memory scope must not run as the human's."""
+    human_snapshot = SNAPSHOT + [{"role": "user", "content": "keep the rollback note out of memory"}]
+    agent = _agent_with_stash(BOT)
+    AIAgent._spawn_background_review(agent, SNAPSHOT, review_memory=True)
+    agent._turn_author = dict(HUMAN)
+    AIAgent._spawn_background_review(agent, human_snapshot, review_skills=True)
+    (slot,) = idle_queue.pending()
+    assert (slot["turn_author"], slot["messages_snapshot"]) == (HUMAN, human_snapshot)
+    assert (slot["review_memory"], slot["review_skills"]) == (False, True)
+
+    AIAgent._spawn_background_review(agent, human_snapshot, review_memory=True)  # the same author: both scopes
+    (slot,) = idle_queue.pending()
+    assert (slot["turn_author"], slot["review_memory"], slot["review_skills"]) == (HUMAN, True, True)
+
+
 # ── A real review fork, end to end, through the built-in memory tool ──────────────────────────────────────────
 # A real parent AIAgent, the real spawn chain and the real fork it builds (``build_cache_parity_fork``,
 # ``skip_memory=True``), running a real ``memory`` tool call against the parent's real MemoryStore. Only the

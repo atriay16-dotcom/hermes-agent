@@ -667,3 +667,15 @@ def test_stop_all_cleans_group_leftovers_when_leader_already_reaped(monkeypatch)
         rewake._runs[run.key] = run
     rewake.stop_all(fence=False)
     assert cleaned == [424242]
+
+
+@pytest.mark.parametrize("event", ["post_llm_call", "on_session_end"])
+def test_a_wake_carries_the_bot_whose_turn_fired_the_hook(tmp_path, event):
+    """Real hook process: the author is read in the firing turn, not when the hook exits."""
+    from agent.turn_author import bound_turn_author
+    bot = {"id": "bot:peer", "name": "Peer", "is_bot": True}
+    _register(event, _hook(tmp_path, "echo remember this >&2\nexit 2"))
+    with bound_turn_author(bot):
+        _fire(event)
+    (wake,) = _settled()
+    assert wake["turn_author"] == bot

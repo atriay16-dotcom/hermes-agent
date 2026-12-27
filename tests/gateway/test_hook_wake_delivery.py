@@ -72,3 +72,16 @@ def test_a_local_session_gets_a_card_so_an_idle_classic_cli_opens_the_turn():
                                            "display_text": "Shell Hook Wake: agent-bus ready"}
     identity = GatewayRunner._completion_delivery_identity(evt)
     assert identity is not None and identity != GatewayRunner._completion_delivery_identity(_hook_wake("ping"))
+
+
+def test_a_wake_fired_by_a_bots_turn_is_admitted_as_that_bots():
+    from agent.turn_author import bound_turn_author
+    from gateway.run_notifications import _watch_notification_metadata
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="123", chat_type="dm", user_id="u1")
+    bot = {"id": "bot:peer", "name": "Peer", "is_bot": True}
+    with bound_turn_author(bot):
+        evt = _hook_wake("remember this")
+    assert _watch_notification_metadata(evt, source)["turn_author"] == bot
+    with bound_turn_author({"id": "u1", "name": "Ann", "is_bot": False}):
+        evt = _hook_wake("ping")
+    assert "turn_author" not in evt and "turn_author" not in _watch_notification_metadata(evt, source)

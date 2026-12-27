@@ -54,6 +54,7 @@ from agent.delegation_context import is_delegated_child_context
 from agent.memory_provider import spawn_context_thread
 from agent.shell_hooks.spawn import spawn_hook
 from agent.skill_commands import skills_loaded_by_scaffold, slugify_skill_name
+from agent.turn_author import current_turn_author
 from gateway.message_timestamps import strip_leading_message_timestamps
 from gateway.session_context import async_delivery_supported, get_session_env
 from hermes_cli import _subprocess_compat
@@ -220,12 +221,15 @@ def _wake_event(spec: Any, session_id: str, session_key: str, get_session_env) -
     (compression-lineage aware) instead of handing the wake to whichever session drains first."""
     event_id = uuid.uuid4().hex
     platform = get_session_env("HERMES_SESSION_PLATFORM", "")
+    # The memory author guard: what a bot's turn set off is never the person's own turn.
+    author = current_turn_author()
     return {
         "type": "hook_wake", "event_id": event_id, "session_id": f"hook_{event_id[:12]}",
         "session_key": session_key or session_id, "parent_session_id": session_id,
         "command": spec.command, "hook_event": spec.event, "started_at": time.time(),
         "platform": platform,
         **{name: (get_session_env(var, "") if platform else "") for name, var in _ROUTE_ENV},
+        **({"turn_author": author} if author and author["is_bot"] else {}),
     }
 
 

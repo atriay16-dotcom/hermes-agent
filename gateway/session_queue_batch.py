@@ -48,6 +48,15 @@ def _native_key(live, row):
     return row['principal_id'], anchor, context, event
 
 
+def _bot_author(row):
+    """The bot that wrote *row*, else None. The compiled turn carries one author, and the memory author
+    guard reads it: a bot's words beside a person's prompt would run as the person's."""
+    from agent.turn_author import parse_turn_author
+    payload = row['payload']
+    author = parse_turn_author((automation_descriptor(payload) or payload.get('cli_turn_v1') or {}).get('turn_author'))
+    return author if author and author['is_bot'] else None
+
+
 def _kind(live, row):
     descriptor = automation_descriptor(row['payload'])
     if descriptor:
@@ -91,6 +100,8 @@ async def ready_batch(authority, ref, live, pending):
         if not kind or session_queue_hold.is_held(live, row['request_id']):
             break
         name, key = kind
+        if batch and _bot_author(row) != _bot_author(batch[0]):
+            break
         if name not in keys and keys:
             # A native reply needs its own delivery envelope. Closing a chat also
             # makes results notes; a disconnected viewer alone does not.

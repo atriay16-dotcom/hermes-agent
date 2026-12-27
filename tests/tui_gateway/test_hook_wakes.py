@@ -57,3 +57,12 @@ def test_another_session_never_runs_it(surface, tmp_path):
     submits, _statuses = surface
     _handle(_session(tmp_path, "chat-b"), "sid-b")
     assert submits == []
+
+
+def test_a_wake_fired_by_a_bots_turn_runs_as_that_bot(surface, tmp_path, monkeypatch):
+    submits, _statuses = surface
+    bot = {"id": "bot:peer", "name": "Peer", "is_bot": True}
+    monkeypatch.setitem(HOOK_WAKE, "turn_author", bot)
+    assert _handle(_session(tmp_path, "chat-a"), "sid-a") is True
+    ((_text, kwargs),) = submits
+    assert kwargs["turn_author"] == bot

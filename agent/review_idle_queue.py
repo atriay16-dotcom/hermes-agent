@@ -101,8 +101,9 @@ class ReviewIdleQueue:
                 dispatch: Optional[Callable[[], None]] = None) -> None:
         """Add (or replace — newest snapshot wins) a session's pending review, keeping the ORIGINAL
         enqueue time on coalesce so a busy session cannot push its age-out forever. Two automatic
-        reviews become one covering both scopes, with the higher retry count so the cap holds; a
-        plugin's ``dispatch`` item only replaces."""
+        reviews of one author become one covering both scopes, with the higher retry count so the cap
+        holds. Of two authors' reviews only the newest stays, as it is: a scope a bot's review asked for
+        never runs as the person's. A plugin's ``dispatch`` item only replaces."""
         with self._lock:
             existing = self._pending.get(session_key)
             enqueued_at = existing.enqueued_at if existing is not None else self._now()
@@ -110,7 +111,8 @@ class ReviewIdleQueue:
             if existing is not None and existing.dispatch is None and dispatch is None:
                 # A preempted review comes back with its old snapshot; the one queued since is newer.
                 newest = existing if kwargs.get("_requeue_attempts") else item
-                both = (existing.kwargs, kwargs)
+                same_author = existing.kwargs.get("turn_author") == kwargs.get("turn_author")
+                both = (existing.kwargs, kwargs) if same_author else (newest.kwargs,)
                 item = replace(newest, kwargs={
                     **newest.kwargs, "_requeue_attempts": max(kw.get("_requeue_attempts", 0) for kw in both),
                     **{scope: any(kw.get(scope) for kw in both) for scope in ("review_memory", "review_skills")}})

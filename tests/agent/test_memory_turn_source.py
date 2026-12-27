@@ -23,6 +23,7 @@ from agent.memory_manager import MemoryManager
 from agent.memory_provider import MemoryProvider
 
 SOURCE_KEY = "memory_turn_source"
+TYPED = {"presentation": "user"}  # upstream's own label on a typed user row
 
 
 class _Provider(MemoryProvider):
@@ -181,7 +182,7 @@ def test_pending_cli_handoff_is_tagged_in_place_without_touching_shared_metadata
     source = provider.calls[0]["turn_source"]
     assert _is_source(source)
     assert current["display_metadata"] is not shared
-    assert current["display_metadata"] == {"attempt": 1, SOURCE_KEY: source}
+    assert current["display_metadata"] == {"attempt": 1, **TYPED, SOURCE_KEY: source}
 
 
 @pytest.mark.parametrize("consumer", ["no_manager", "empty_manager", "legacy_only_provider"])
@@ -206,7 +207,7 @@ def test_without_a_source_aware_consumer_rows_and_metadata_are_unchanged(monkeyp
     assert typed_row.get("display_kind") == "auto_continue"
     assert typed_row.get("display_metadata") == {"attempt": 2} and supplied == {"attempt": 2}
     (current,) = [r for r in plain["messages"] if r is pending]  # the handoff dict itself
-    assert "display_metadata" not in current
+    assert current["display_metadata"] == TYPED
     assert getattr(agent, "_memory_turn_source", None) is None
     if consumer == "legacy_only_provider":
         assert [c["user"] for c in legacy.calls] == ["continue please", "plain words"]  # still synced
@@ -233,7 +234,7 @@ def test_staged_row_aliasing_history_is_not_tagged_and_forwards_no_source(monkey
     _run(agent, manager, "same words",
          conversation_history=[history_row, {"role": "assistant", "content": "earlier reply"}])
 
-    assert history_row["display_metadata"] == {"attempt": 1}
+    assert history_row["display_metadata"] == {"attempt": 1, **TYPED}
     (call,) = provider.calls
     assert call["turn_source"] is None and (call["user"], call["assistant"]) == ("same words", "ok")
 
@@ -348,13 +349,13 @@ def test_forked_agent_context_is_not_a_source_consumer(monkeypatch, agent_contex
     (row,) = [r for r in result["messages"] if r.get("role") == "user"]
     if agent_context == "subagent":
         assert provider.calls == []  # upstream fork write suppression still holds
-        assert "display_metadata" not in row
+        assert row["display_metadata"] == TYPED
         assert getattr(agent, "_memory_turn_source", None) is None
         assert manager.accepts_turn_source() is False
     else:
         (call,) = provider.calls
         assert _is_source(call["turn_source"]) and call["user"] == "fork words"
-        assert row["display_metadata"] == {SOURCE_KEY: call["turn_source"]}
+        assert row["display_metadata"] == {**TYPED, SOURCE_KEY: call["turn_source"]}
 
 
 class _AuthorSourceProvider(_Provider):
@@ -385,7 +386,7 @@ def test_turn_author_and_turn_source_reach_sync_together_per_turn(monkeypatch, p
     assert plain["author"] is None and plain["user"] == "no author"
     if provider_cls is _AuthorOnlyProvider:
         assert "turn_source" not in authored and "turn_source" not in plain
-        assert all("display_metadata" not in r for r in second["messages"] if r.get("role") == "user")
+        assert all(r["display_metadata"] == TYPED for r in second["messages"] if r.get("role") == "user")
         return
     assert _is_source(authored["turn_source"]) and _is_source(plain["turn_source"])
     assert authored["turn_source"]["marker"] != plain["turn_source"]["marker"]
@@ -421,7 +422,7 @@ def test_catch_all_or_uninspectable_sync_turn_is_not_a_declared_source_consumer(
     (call,) = provider.calls
     assert call["user"] == "catch all" and "turn_source" not in call["kwargs"]
     (current,) = [r for r in result["messages"] if r is pending]
-    assert "display_metadata" not in current
+    assert current["display_metadata"] == TYPED
     assert getattr(agent, "_memory_turn_source", None) is None
 
 
@@ -525,7 +526,7 @@ def test_wrong_kind_turn_source_alone_is_not_stamped_and_keeps_its_author_sync(m
 
     assert manager.accepts_turn_source() is False
     (current,) = [r for r in result["messages"] if r is pending]
-    assert "display_metadata" not in current
+    assert current["display_metadata"] == TYPED
     assert getattr(agent, "_memory_turn_source", None) is None
     (call,) = provider.calls
     assert call["user"] == "wrong kind" and call["kwargs"]["turn_author"] == author
@@ -542,7 +543,7 @@ def test_either_keyword_bindable_kind_is_stamped_and_forwarded_beside_a_legacy_p
     (call,) = provider.calls
     assert _is_source(call["turn_source"]) and call["user"] == "declared words"
     (row,) = [r for r in result["messages"] if r.get("role") == "user"]
-    assert row["display_metadata"] == {SOURCE_KEY: call["turn_source"]}
+    assert row["display_metadata"] == {**TYPED, SOURCE_KEY: call["turn_source"]}
     (marked,) = _marked(call["messages"], call["turn_source"])
     assert (marked["role"], marked["content"]) == ("user", "declared words")
     (legacy_call,) = legacy.calls

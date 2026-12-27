@@ -90,3 +90,23 @@ async def test_plain_prompts_still_batch_together():
     pending = [_row('a', 'first'), _row('b', 'second')]
 
     assert [row['request_id'] for row in await ready_batch(None, None, _live(), pending)] == ['a', 'b']
+
+
+def _result(author=None):
+    descriptor = {'identity': '["completion","proc_1","1"]', **({'turn_author': author} if author else {})}
+    return {'request_id': 'result', 'principal_id': 'automation:k', 'status': 'queued',
+            'payload': {'text': 'remember this', 'local_automation_v1': descriptor}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('order', [('result', 'human'), ('human', 'result')])
+async def test_a_bots_result_never_runs_inside_a_persons_turn(monkeypatch, order):
+    """The compiled turn takes the prompt's author, so a bot's text in it could write memory as the person."""
+    monkeypatch.setattr('gateway.session_queue_batch.watched', lambda live: True)
+    bot = {'id': 'bot:peer', 'name': 'Peer', 'is_bot': True}
+    rows = {'result': _result(bot), 'human': _row('human', 'and?')}
+    assert await ready_batch(None, None, _live(), [rows[name] for name in order]) == []
+
+    rows['result'] = _result()  # a plain process result still shares the turn
+    batch = await ready_batch(None, None, _live(), [rows[name] for name in order])
+    assert [row['request_id'] for row in batch] == list(order)
