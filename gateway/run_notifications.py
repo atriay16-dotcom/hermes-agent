@@ -952,6 +952,11 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             # Non-push adapter (api_server): its chat_id IS the raw session id, so handle_message would
             # key the wake under a build_session_key() that never matches — self-post instead.
             raw_sid = str(evt.get("origin_session_id") or "").strip() or str(source.chat_id or "")
+            if evt.get("turn_author"):
+                # The self-post carries no author, so a bot's wake would run as the person. No API turn can
+                # start one (its session takes no async delivery); drop it if that ever changes.
+                logger.warning("Dropped a bot's hook wake for api_server session %s", raw_sid)
+                return None
             return await self._self_post_api_server(adapter, synth_text, raw_sid, evt)
         try:
             synth_text = _mark_internal_notification(synth_text)
@@ -993,6 +998,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     await admit_process_notice(self, authority, adapter, synth_event, evt)
                 except AuthorityRefusal as exc:
                     raise WakeNotAccepted(str(exc), reason=exc.reason) from exc
+            elif metadata.get("turn_author"):
+                # Only an admitted row binds its author to the turn; without one this would run as the person.
+                raise WakeNotAccepted("a bot's hook wake needs the session authority to carry its author")
             else:
                 await admit_internal_event(adapter, synth_event)
             return True

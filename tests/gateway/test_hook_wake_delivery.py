@@ -85,3 +85,25 @@ def test_a_wake_fired_by_a_bots_turn_is_admitted_as_that_bots():
     with bound_turn_author({"id": "u1", "name": "Ann", "is_bot": False}):
         evt = _hook_wake("ping")
     assert "turn_author" not in evt and "turn_author" not in _watch_notification_metadata(evt, source)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pushes", [True, False])
+async def test_a_bots_wake_never_runs_where_its_author_cannot_ride(monkeypatch, tmp_path, pushes):
+    """No authority to bind the author, or an API self-post that has no field for it: refused, not run as the person."""
+    from agent.turn_author import bound_turn_author
+    import gateway.run as gateway_run
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+    runner = GatewayRunner(GatewayConfig())
+    adapter = SimpleNamespace(send=AsyncMock(), handle_message=_Admitting(), supports_async_delivery=pushes)
+    runner.adapters[Platform.TELEGRAM] = adapter
+    runner.session_store._entries[KEY] = SimpleNamespace(session_id="sess-1", origin=SessionSource(
+        platform=Platform.TELEGRAM, chat_id="123", chat_type="dm", user_id="u1"))
+    monkeypatch.setattr(runner, "_watch_pin_gone", AsyncMock(return_value=False))  # the chat still exists
+    self_post = AsyncMock(return_value=True)
+    monkeypatch.setattr(runner, "_self_post_api_server", self_post)
+    with bound_turn_author({"id": "bot:peer", "name": "Peer", "is_bot": True}):
+        evt = _hook_wake("remember this")
+    assert await runner._inject_watch_notification("remember this", evt) is (False if pushes else None)
+    adapter.handle_message.assert_not_awaited()
+    self_post.assert_not_awaited()
