@@ -12,6 +12,7 @@ import threading
 import uuid
 
 from gateway.config import Platform
+from gateway.hosted_room_author import room_dispatch_author
 from gateway.session_api import bind_api_steps, restore_api_session, run_steps, run_steps_off_loop
 from gateway.session_authority import admission_row
 from gateway.session_persistence import authority_persistence
@@ -544,7 +545,7 @@ def prepare_api_execution(authority, ref, payload):
         from gateway.session_api_media import restore_api_images
         content = restore_api_images(content, data.get('media') or [])
     return {'adapter': adapter, 'settings': settings, 'history': data['history'] if data else None,
-            'content': content, 'turn_author': data.get('turn_author') if data else None,
+            'content': content, 'turn_author': (data.get('turn_author') or room_dispatch_author(data['settings'])) if data else None,
             'relay_metadata': data.get('relay_metadata') if data else None,
             'resume_unanswered': bool(data and data.get('resume_unanswered')),
             'durable_approvals': bool(data and data.get('durable_approvals')),
