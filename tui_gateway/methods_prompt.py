@@ -921,6 +921,9 @@ def _(rid, params: dict) -> dict:
         if internal_hosted_submit else _legacy_group_fence_error(rid, session, params))
     if err is not None:
         return err
+    if internal_hosted_submit:  # the standalone backend's rooms: the proof checked above names the round
+        from gateway.hosted_room_author import room_turn_author
+        turn_author = turn_author or room_turn_author(hosted_task["turn_id"])
     if (limit_message := _ensure_active_session_slot(sid, session)) is not None:
         # Refused HERE — before the busy queue, db row and agent build — so a refusal
         # leaves the session untouched.  The reason travels as machine-readable data.

@@ -129,3 +129,29 @@ def test_a_turn_another_gateways_room_sent_is_never_this_owners(monkeypatch):
     stamped = _api_row()
     stamped['payload']['api_turn_v1']['turn_author'] = human
     assert executed(stamped) == row_turn_author(None, stamped) == human
+
+
+@pytest.mark.parametrize('round_index, is_bot', [(0, False), (1, True)])
+def test_the_standalone_backend_runs_a_bots_round_as_a_bots(monkeypatch, tmp_path, round_index, is_bot):
+    """Its rooms submit in process, with no admitted row: the author must reach the turn through ``prompt.submit``."""
+    from persistence.gateway.hosted_rooms import HostedTaskIdentity
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.tui_gateway.test_submit_time_user_row import _desktop_session
+    from tui_gateway import server
+    from tui_gateway.hosted_room_server_rpc import HostedRoomServerRPC
+    db = open_persistence(profile_scope(home=tmp_path))
+    sid, _ = _desktop_session(monkeypatch, db)
+    server._sessions[sid]['source'] = 'bot_room'
+    ran = []
+    monkeypatch.setattr(server.threading, 'Thread', lambda target, **_: SimpleNamespace(start=target))
+    monkeypatch.setattr(server, '_start_agent_build', lambda *_: None)
+    monkeypatch.setattr(server, '_restart_completed_failed_agent_build', lambda *_: False)
+    monkeypatch.setattr(server, '_run_after_agent_ready', lambda *args: ran.append(args[7]))
+    task = HostedTaskIdentity('room', 'task', 'thread', f'd1.r{round_index}.p0.s1.m' + 'a' * 24)
+    try:
+        HostedRoomServerRPC(server).submit(profile='default', session_id=sid, prompt='hi', source='bot_room', task=task,
+                                           execution_generation=1, on_terminal=lambda _: None, member_id='default')
+    finally:
+        server._sessions.pop(sid, None)
+        db.close()
+    assert [bool(author and author['is_bot']) for author in ran] == [is_bot]

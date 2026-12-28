@@ -10,18 +10,23 @@ import json
 _MEMBER = {'id': None, 'name': 'Group chat member', 'is_bot': True}
 
 
+def room_turn_author(turn_id):
+    """The bot author of a member turn a member's message started, else None: a person's round, or a turn that is
+    not a Discussion's."""
+    from gateway.hosted_room_discussion import turn_round
+    return dict(_MEMBER) if turn_round(turn_id) else None
+
+
 def room_row_author(row):
-    """The bot author of a member turn this gateway's own room submitted, else None: a person's round, a turn that
-    is not a Discussion's, or a row of another kind. A room row whose turn cannot be read is not a person's."""
+    """``room_turn_author`` of a member turn this gateway's own room admitted, None for a row of another kind.
+    A room row whose turn cannot be read is not a person's."""
     request_id = str(row.get('request_id') or '')
     if not request_id.startswith('hosted:'):
         return None
-    from gateway.hosted_room_discussion import turn_round
     try:
-        round_index = turn_round(json.loads(request_id[len('hosted:'):])[0]['turn_id'])
+        return room_turn_author(json.loads(request_id[len('hosted:'):])[0]['turn_id'])
     except (ValueError, TypeError, KeyError, IndexError):
         return dict(_MEMBER)
-    return dict(_MEMBER) if round_index else None
 
 
 def room_dispatch_author(settings):
