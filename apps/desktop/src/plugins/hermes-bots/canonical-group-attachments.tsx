@@ -122,7 +122,7 @@ export function CanonicalGroupAttachments({ binding, attachments, onChange, onUp
 
       // Picking a file is the user's own action: dial at once rather than wait out a background cool-down.
       const result = await uploadAcrossReconnect(
-        () => canonicalGroupRequest<Attachment>(binding, 'groups.attachment.upload', params, { spawnPriority: 'foreground' }), left)
+        () => canonicalGroupRequest<Attachment>(binding, 'groups.attachment.upload', params, undefined, { spawnPriority: 'foreground' }), left)
 
       // Upload receipts include storage metadata; Send accepts only the manifest.
       const { attachment_id, kind, name, mime, size } = result

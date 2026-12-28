@@ -69,6 +69,7 @@ export async function canonicalGroupRequest<T>(
   route: CanonicalGroupRoute,
   method: string,
   params: Record<string, unknown> = {},
+  timeoutMs?: number,
   /** `spawnPriority: 'foreground'` for an explicit user action: its dial is made at once instead of failing
    *  fast while a background redial cools down ("is reconnecting; retry after it settles"). */
   options?: { spawnPriority?: 'foreground' }
@@ -81,9 +82,14 @@ export async function canonicalGroupRequest<T>(
 
   // The descriptor overload never falls back to the foreground gateway. Options only when set, so a plain
   // call keeps its three-argument shape.
-  return options
-    ? host.requestProfile<T>(canonicalGroupProfileRoute(route), method, { ...params, profile: route.profile }, undefined, options)
-    : host.requestProfile<T>(canonicalGroupProfileRoute(route), method, { ...params, profile: route.profile })
+  const target = canonicalGroupProfileRoute(route)
+  const sent = { ...params, profile: route.profile }
+
+  if (options) {
+    return host.requestProfile<T>(target, method, sent, timeoutMs, options)
+  }
+
+  return timeoutMs === undefined ? host.requestProfile<T>(target, method, sent) : host.requestProfile<T>(target, method, sent, timeoutMs)
 }
 
 /** The SDK route a room's authority is reached on (its own profile, served by its connection). */
