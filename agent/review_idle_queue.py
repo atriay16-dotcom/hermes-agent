@@ -113,8 +113,10 @@ class ReviewIdleQueue:
                 newest = existing if kwargs.get("_requeue_attempts") else item
                 same_author = existing.kwargs.get("turn_author") == kwargs.get("turn_author")
                 both = (existing.kwargs, kwargs) if same_author else (newest.kwargs,)
+                skills = [kw for kw in both if kw.get("review_skills")]
                 item = replace(newest, kwargs={
-                    **newest.kwargs, "_requeue_attempts": max(kw.get("_requeue_attempts", 0) for kw in both),
+                    **newest.kwargs, "ask_first": bool(skills) and all(kw.get("ask_first") for kw in skills),
+                    "_requeue_attempts": max(kw.get("_requeue_attempts", 0) for kw in both),
                     **{scope: any(kw.get(scope) for kw in both) for scope in ("review_memory", "review_skills")}})
             self._pending[session_key] = item
         self._ensure_thread()

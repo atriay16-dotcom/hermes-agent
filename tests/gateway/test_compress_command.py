@@ -63,7 +63,7 @@ def _make_runner(history: list[dict[str, str]]):
 
 def _provider_agent(provider, history, *, checkpoint_required=False):
     """A compression host with the real MemoryManager/provider gate; only summarization is isolated."""
-    from agent.conversation_compression import _pre_compress_memory_context
+    from agent.compaction.conversation_compression import _pre_compress_memory_context
     from agent.memory_manager import MemoryManager
 
     manager = MemoryManager()
