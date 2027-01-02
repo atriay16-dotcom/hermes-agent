@@ -208,6 +208,19 @@ def test_a_persons_goal_prompt_keeps_its_author(run_turn):
     assert run_turn(prompt, other) == other
 
 
+@pytest.mark.parametrize("lose", [
+    lambda mp: mp.setattr(goals, "_meta_key", lambda _sid: "goal:elsewhere"),  # a branch: the text, not the goal
+    lambda mp: mp.setattr(goals, "_get_session_db", lambda: None),  # the store did not open
+    lambda mp: mp.setattr(goals.GoalState, "from_json", classmethod(lambda _cls, _raw: 1 / 0)),  # a damaged row
+], ids=["branched-chat", "no-store", "damaged-row"])
+def test_a_goal_prompt_whose_goal_is_not_found_has_no_write_rights(run_turn, monkeypatch, lose):
+    """Nobody can say whose words it carries; only a stored goal proves they are a person's."""
+    prompt = _set_goal(BOT).next_continuation_prompt()
+    lose(monkeypatch)
+    assert run_turn(prompt, HUMAN)["is_bot"] is True
+    assert run_turn("hello", HUMAN) == HUMAN
+
+
 def test_an_unreadable_goal_store_runs_the_goal_prompt_without_write_rights(run_turn, monkeypatch):
     prompt = _set_goal(HUMAN).next_continuation_prompt()
 

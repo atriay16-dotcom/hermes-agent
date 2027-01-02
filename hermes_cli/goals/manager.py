@@ -800,10 +800,12 @@ def goal_turn_author(session_id: str, message: Any, author: Any) -> Any:
         return author
     try:
         state = load_goal(rotation.live_session(_get_session_db(), session_id, _meta_key))
-    except Exception:  # health: allow BLE001 -- unknown goal author: run the turn, without the right to write memory
-        logger.warning("goal author for %s is unreadable; its turn may not write memory", session_id, exc_info=True)
-        return {"is_bot": True}
-    return dict(state.bot_author) if state is not None and state.bot_author else author
+    except Exception:  # health: allow BLE001 -- unreadable, as the None below
+        logger.warning("goal author for %s is unreadable", session_id, exc_info=True)
+        state = None
+    if state is None:  # a branch that copied the text, a store that did not open: whose words these are is unknown
+        return {"id": None, "name": None, "is_bot": True}  # the turn runs, without the right to write memory
+    return dict(state.bot_author) if state.bot_author else author
 
 
 def _write_goal(db, key: str, state: GoalState, new_blocker: bool, *, expected: str | None = None) -> bool:
