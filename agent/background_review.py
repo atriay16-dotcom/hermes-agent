@@ -170,7 +170,12 @@ def owe_background_review(agent: Any, review_memory: bool, review_skills: bool) 
 
 def with_owed_background_review(agent: Any, review_memory: bool, review_skills: bool) -> tuple[bool, bool]:
     """This turn's review scope widened by any owed one. The debt is cleared only when a review is
-    actually spawned, so a turn that cannot review (interrupted, no reply) passes it on."""
+    actually spawned, so a turn that cannot review (interrupted, no reply) passes it on. So does a bot's
+    turn: its review may write nothing, and would spend the person's."""
+    from agent.turn_author import current_turn_author
+    author = current_turn_author(getattr(agent, "_turn_author", None))
+    if author and author["is_bot"]:
+        return review_memory, review_skills
     memory, skills = _owed(agent)
     return review_memory or memory, review_skills or skills
 

@@ -137,6 +137,18 @@ class GatewayGoalsMixin:
         return await self._manager_for_event(event, "heartbeat", _load)
 
     @staticmethod
+    def _goal_author(state: Any) -> dict[str, Any]:
+        """Admission metadata for an automatic goal turn: the bot that wrote the goal, or ``{}`` for a person's."""
+        author = getattr(state, "bot_author", None)
+        return {"turn_author": dict(author)} if author else {}
+
+    @staticmethod
+    def _goal_turn_source(source: Any, state: Any) -> Any:
+        """The adapter path's source, which has no admission to carry the author: flagged for a bot's goal."""
+        from gateway.session_identity import replace_source
+        return replace_source(source, is_bot=True) if getattr(state, "bot_author", None) else source
+
+    @staticmethod
     def _synthetic_prompt_event(source: Any, text: str, *, internal: bool = False) -> MessageEvent:
         """Build the TEXT event used to inject a goal/heartbeat/loop prompt into a session.
 
@@ -484,6 +496,7 @@ class GatewayGoalsMixin:
                         and (row_round == round_key or (row_round is None and row.payload.get("text") == prompt)))
             try:
                 if await admit_route_wake(self, runner._delivery_adapter_for(source), source, prompt, "goal-continuation",
+                                          self._goal_author(state),
                                           request_id=f"{round_key}:{uuid.uuid4().hex}", coalesce=waiting, stop_epoch=stop_epoch):
                     return
             except Exception:  # health: allow BLE001 -- best-effort like the FIFO enqueue below; traceback logged
@@ -502,7 +515,7 @@ class GatewayGoalsMixin:
             if any(runner._is_goal_continuation_event(e) and getattr(e, "_goal_round", None) in (None, round_key)
                    for e in (pending, *(runner._overflow_queue(_quick_key) or ()))):
                 return
-            followup = self._synthetic_prompt_event(source, prompt)
+            followup = self._synthetic_prompt_event(self._goal_turn_source(source, state), prompt)
             followup._goal_round = round_key
             runner._enqueue_fifo(_quick_key, followup, adapter)
         except Exception as exc:  # health: allow BLE001 -- best-effort follow-up after reply delivery

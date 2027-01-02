@@ -1240,10 +1240,12 @@ class GatewaySlashCommandsMixin(
                   if event.media_origin.get(path) != "quoted"]
         if not prompt and not spoken:
             return t("gateway.background.usage")
+        from gateway.session_ingress import command_turn_author
         task_id = f"bg_{datetime.now().strftime('%H%M%S')}_{os.urandom(3).hex()}"
         task = self._track_background_task(self._run_background_task(
             prompt, event.source, task_id, event_message_id=self._reply_anchor_for_event(event),
-            event=event))  # its attachments: a voice note alone can be the prompt
+            event=event,  # its attachments: a voice note alone can be the prompt
+            turn_author=command_turn_author(self, event.source)))
         record_bg_run(self, task, task_id, self._session_key_for_source(event.source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         return t("gateway.background.started", task_id=task_id,
                  preview=_preview(event.source.platform, prompt or t("gateway.background.voice_prompt")))

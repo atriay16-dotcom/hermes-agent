@@ -889,7 +889,9 @@ class AIAgent(
         review_run = prepare_background_review_run(self)
         if review_run is None:
             return
-        if focus is None and not explicit:
+        # A bot's review neither pays a person's owed one nor is owed itself: the next turn may be a person's,
+        # whose review would write what this one is refused.
+        if focus is None and not explicit and not (turn_author and turn_author.get("is_bot")):
             self._owed_background_review = (False, False)  # this automatic review pays any owed one
             if not _review_should_defer(self, task_cfg):  # the idle queue keeps a deferred one itself
                 review_run.owed_scope = (review_memory, review_skills)

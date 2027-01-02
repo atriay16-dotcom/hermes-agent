@@ -12,7 +12,8 @@ if TYPE_CHECKING:
 
 def objective_changed_only(previous: dict, current: dict) -> bool:
     """Only a rewording (including edit then revert) can inherit the old turn's progress."""
-    edited = dict(previous, goal=current["goal"], edited_round_key=current["edited_round_key"])
+    edited = dict(previous, goal=current["goal"], edited_round_key=current["edited_round_key"],
+                  bot_author=current.get("bot_author"))
     return current["status"] == "active" and edited != previous and edited == current
 
 

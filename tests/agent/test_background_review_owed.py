@@ -154,3 +154,39 @@ def test_the_users_messages_decide_whether_the_review_runs(monkeypatch, answer, 
         assert not br._user_taught_nothing(agent, messages, {}, None, None)
         limits.clear()
     assert len(asked) == 1
+
+
+_BOT = {"id": "bot:helper", "name": "Helper", "is_bot": True}
+_HUMAN = {"id": "1", "name": "Owner", "is_bot": False}
+
+
+def _spawn(agent, monkeypatch, author):
+    """Spawn one automatic memory review as ``author``; returns its run token."""
+    runs = []
+    monkeypatch.setattr("agent.background_review.prepare_background_review_run",
+                        lambda a: runs.append(_BackgroundReviewRun()) or runs[-1])
+    monkeypatch.setattr("agent.background_review.spawn_background_review_thread", lambda *a, **k: ((lambda: None), ""))
+    monkeypatch.setattr(run_agent.threading, "Thread", lambda **k: types.SimpleNamespace(start=lambda: None))
+    run_agent.AIAgent._spawn_background_review_now(agent, [], review_memory=True, turn_author=author)
+    return runs[0]
+
+
+@pytest.mark.parametrize("author, owed", [(_BOT, False), (_HUMAN, True), (None, True)], ids=["bot", "human", "unknown"])
+def test_a_bots_superseded_review_is_never_owed_to_the_next_turn(monkeypatch, author, owed):
+    """The next turn may be a person's: its review would write what the bot's own could not."""
+    agent = _agent(monkeypatch)
+    run = _spawn(agent, monkeypatch, author)
+    run.cancel()
+    finish_background_review_run(agent, run)
+    agent._turn_author = _HUMAN
+    assert with_owed_background_review(agent, False, False) == (owed, False)
+
+
+def test_a_bot_turn_neither_runs_nor_settles_a_persons_owed_review(monkeypatch):
+    agent = _agent(monkeypatch)
+    _finish_review(agent, cancelled=True)
+    agent._turn_author = _BOT
+    assert with_owed_background_review(agent, False, True) == (False, True)
+    _spawn(agent, monkeypatch, _BOT)
+    agent._turn_author = _HUMAN
+    assert with_owed_background_review(agent, False, False) == (True, False)

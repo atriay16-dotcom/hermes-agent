@@ -34,8 +34,11 @@ class GatewayGoalCommandsMixin:
     """Autonomy-loop gateway commands: /goal, /loop, /refine, /review."""
 
     async def _handle_goal_command(self, event: MessageEvent) -> str:
+        from agent.turn_author import bound_turn_author
+        from gateway.session_ingress import command_turn_author
         from hermes_cli.goal_command import dispatch_goal_command, is_subgoal_form
         from hermes_cli.goals import last_user_message_from_db
+        issuer = command_turn_author(self, event.source)  # read before the first await, as /refine does
 
         # The access gate admitted /goal; its criteria forms also need their own ``goal-add`` permission.
         if (event.source is not None and is_subgoal_form(event.get_command_args() or "")
@@ -58,11 +61,12 @@ class GatewayGoalCommandsMixin:
             return None
 
         def dispatch():
-            return dispatch_goal_command(
-                mgr, event.get_command_args() or "", authorize_gate=authorize_gate,
-                render=lambda key, default, **values: t(key, **values),
-                last_user_message=last_user_message_from_db(getattr(mgr, "session_id", None)),
-            )
+            with bound_turn_author(issuer):  # the goal records a bot that writes its text
+                return dispatch_goal_command(
+                    mgr, event.get_command_args() or "", authorize_gate=authorize_gate,
+                    render=lambda key, default, **values: t(key, **values),
+                    last_user_message=last_user_message_from_db(getattr(mgr, "session_id", None)),
+                )
 
         # Drafting resolves profile-scoped credentials. Keep ContextVars across the
         # executor hop; manager I/O must also stay off the messaging event loop.

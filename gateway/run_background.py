@@ -70,11 +70,13 @@ class GatewayBackgroundMixin:
     async def _run_background_task(
         self, prompt: str, source: SessionSource, task_id: str,
         event_message_id: Optional[str] = None, event: Optional[MessageEvent] = None,
+        *, turn_author: Optional[dict] = None,
     ) -> None:
-        """Profile-scoping wrapper around the background agent task (mirrors ``_run_agent``)."""
+        """Profile-scoping wrapper around the background agent task (mirrors ``_run_agent``).
+        ``turn_author``: who sent the command, which the run's memory and skill writes are judged by."""
         with self._profile_scope_for_source(source):
             return await self._run_background_task_inner(
-                prompt, source, task_id, event_message_id, event,
+                prompt, source, task_id, event_message_id, event, turn_author=turn_author,
             )
 
     async def _prepare_background_prompt(
@@ -108,6 +110,7 @@ class GatewayBackgroundMixin:
     async def _run_background_task_inner(
         self, prompt: str, source: SessionSource, task_id: str,
         event_message_id: Optional[str] = None, event: Optional[MessageEvent] = None,
+        *, turn_author: Optional[dict] = None,
     ) -> None:
         """Execute a background agent task and deliver the result to the chat."""
         from gateway.run import (
@@ -191,7 +194,8 @@ class GatewayBackgroundMixin:
                 agent.daybreak_surface = self._daybreak_surface(source) is True
                 agent.daybreak = self._load_daybreak(source) is True
                 try:
-                    return agent.run_conversation(user_message=enriched_prompt, task_id=task_id)
+                    return agent.run_conversation(user_message=enriched_prompt, task_id=task_id,
+                                                  **({"turn_author": turn_author} if turn_author else {}))
                 finally:
                     self._cleanup_agent_resources(agent)
 

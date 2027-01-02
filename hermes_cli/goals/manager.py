@@ -567,6 +567,14 @@ class GoalState:
     edited_round_key: str = ""
     criteria_initialized: bool = False
     evidence: dict[str, list[str]] = field(default_factory=dict)
+    # The bot that wrote any of the goal's text. Its continuations run without an input of their own and would
+    # otherwise borrow the chat's person; only a new goal clears it.
+    bot_author: Optional[dict[str, Any]] = None
+
+    def note_author(self) -> None:
+        """Record the bot, if any, whose turn or command is writing goal text now."""
+        from agent.turn_author import current_bot_author
+        self.bot_author = current_bot_author() or self.bot_author
 
     def accepts_reply_at(self, submitted_at: float | None) -> bool:
         """Unsequenced input must have been submitted strictly after this blocker."""
@@ -582,7 +590,9 @@ class GoalState:
 
     @classmethod
     def from_json(cls, raw: str) -> GoalState:
+        from agent.turn_author import parse_turn_author
         data = json.loads(raw)
+        bot_author = parse_turn_author(data.get("bot_author"))
         raw_subgoals = data.get("subgoals") or []
         ints = {k: int(data.get(k) or 0) for k in ("turns_used", "consecutive_parse_failures", "consecutive_transport_failures", "waiting_on_delegations", "blocker_checks", "round")}
         floats = {k: float(data.get(k) or 0.0) for k in ("created_at", "last_turn_at", "waiting_until", "waiting_since", "next_blocker_check_at")}
@@ -599,6 +609,7 @@ class GoalState:
             blocker_seq=data.get("blocker_seq"),
             criteria_initialized=bool(data.get("criteria_initialized")),
             evidence=data.get("evidence") or {},
+            bot_author=bot_author if bot_author and bot_author["is_bot"] else None,
             subgoals=[str(s).strip() for s in raw_subgoals if str(s).strip()] if isinstance(raw_subgoals, list) else [],
             waiting_on_pid=(int(data["waiting_on_pid"]) if data.get("waiting_on_pid") else None),
             waiting_on_session=(str(data["waiting_on_session"]) if data.get("waiting_on_session") else None),
@@ -1329,6 +1340,7 @@ class GoalManager:
             max_turns=int(max_turns) if max_turns else self.default_max_turns,
             contract=contract if contract is not None else GoalContract(),
         )
+        self._state.note_author()
         return self._save()
 
     def edit(self, text: str, *, expected_title: str, expected_created_at: float | None = None) -> GoalState:
@@ -1338,6 +1350,7 @@ class GoalManager:
             raise ValueError("goal text is empty")
         def apply(goal: GoalState) -> None:
             goal.edited_round_key, goal.goal = goal_round_key(goal), text.strip()
+            goal.note_author()
         return self._mutate(state, apply)
 
     def _mutate(self, state: GoalState, apply: Callable[[GoalState], None], *, guarded: bool = True) -> GoalState:
@@ -1377,6 +1390,7 @@ class GoalManager:
         if self._state is None:
             return None
         self._state.contract = contract or GoalContract()
+        self._state.note_author()
         self._state.evidence.clear()
         return self._save()
 
@@ -1433,7 +1447,10 @@ class GoalManager:
         if not text:
             raise ValueError("subgoal text is empty")
         guarded = expected_title is not None or expected_created_at is not None
-        self._mutate(state, lambda goal: goal.subgoals.append(text), guarded=guarded)
+        def apply(goal: GoalState) -> None:
+            goal.subgoals.append(text)
+            goal.note_author()
+        self._mutate(state, apply, guarded=guarded)
         return text
 
     def _pop_item(self, attr: str, index_1based: int):
