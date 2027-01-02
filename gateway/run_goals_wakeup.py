@@ -249,8 +249,7 @@ class GoalWakeupCoordinator:
         except Exception:  # health: allow BLE001 -- the barrier is kept, so the next tick retries
             logger.warning("goal wakeup: admission failed for %s", sid, exc_info=True)
             return False
-        return await self._goal_wake_classic_turn(
-            self._runner._goal_turn_source(source, state), adapter, prompt, round_key, session_key, sid)
+        return await self._goal_wake_classic_turn(source, adapter, prompt, round_key, session_key, sid)
 
     async def _goal_wake_classic_turn(self, source, adapter, prompt: str, round_key: str,
                                       session_key: str | None, sid: str) -> bool:

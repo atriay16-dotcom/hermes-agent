@@ -783,6 +783,29 @@ def load_goal(session_id: str) -> Optional[GoalState]:
         return None
 
 
+# How every prompt that carries a stored goal's text opens.
+_GOAL_PROMPT_MARKS = ("[Continuing toward your standing goal", "[Checking the blocker on your paused goal]")
+
+
+def goal_turn_author(session_id: str, message: Any, author: Any) -> Any:
+    """The author a turn runs as: the bot that wrote the session's goal when *message* is a prompt built from it,
+    whoever's command, chat or client sent it; else *author*. Read as the turn starts, so words a bot added
+    while the prompt waited count."""
+    from agent.turn_author import parse_turn_author
+    parts = message if isinstance(message, list) else [message]
+    texts = [part.get("text") if isinstance(part, dict) else part for part in parts]
+    if not any(isinstance(text, str) and mark in text for text in texts for mark in _GOAL_PROMPT_MARKS):
+        return author
+    if (given := parse_turn_author(author)) and given["is_bot"]:
+        return author
+    try:
+        state = load_goal(rotation.live_session(_get_session_db(), session_id, _meta_key))
+    except Exception:  # health: allow BLE001 -- unknown goal author: run the turn, without the right to write memory
+        logger.warning("goal author for %s is unreadable; its turn may not write memory", session_id, exc_info=True)
+        return {"is_bot": True}
+    return dict(state.bot_author) if state is not None and state.bot_author else author
+
+
 def _write_goal(db, key: str, state: GoalState, new_blocker: bool, *, expected: str | None = None) -> bool:
     if new_blocker:
         def encode(seq: int) -> str:
@@ -1516,6 +1539,7 @@ class GoalManager:
             frozen=frozen,
         )
         state.gates.append(gate)
+        state.note_author()  # a failed gate's command goes into the next prompt
         self._save()
         return gate
 

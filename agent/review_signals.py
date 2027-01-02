@@ -89,10 +89,11 @@ def memory_joins_skill_review(agent: Any, messages: list[dict[str, Any]]) -> boo
 
 def reviews_due(agent: Any, messages: list[dict[str, Any]], memory_due: bool) -> tuple[bool, bool]:
     """(memory, skills) to review at the end of this turn; ``memory_due`` is the memory trigger's own verdict."""
-    from agent.background_review import with_owed_background_review
+    from agent.background_review import in_bot_turn, with_owed_background_review
 
     skills, ask_first = skill_review_due(agent, messages)
-    if skills:  # an owed review that needed no question still needs none
+    # An owed review that needed no question still needs none; a bot's turn has no say in a person's.
+    if skills and not in_bot_turn(agent):
         owed = with_owed_background_review(agent, False, False)[1]
         agent._ask_before_skill_review = ask_first and (agent._ask_before_skill_review or not owed)
     return memory_due or (skills and memory_joins_skill_review(agent, messages)), skills

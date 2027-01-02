@@ -11,8 +11,8 @@ from gateway.config import Platform
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
 from hermes_cli.goals import manager as goals
-from tests.gateway.test_background_attachments import make_runner  # noqa: F401
-from tests.gateway.test_goal_idle_wakeup import (  # noqa: F401
+from tests.gateway.test_background_attachments import make_runner
+from tests.gateway.test_goal_idle_wakeup import (
     _WAIT_SID, _wait_entry, _wait_runner, hermes_home, wait_env,
 )
 
@@ -55,7 +55,8 @@ def admitted(monkeypatch):
     lambda mgr: mgr.edit("do the bot's work", expected_title="ship the benchmark"),
     lambda mgr: mgr.add_subgoal("and the bot's work"),
     lambda mgr: mgr.set_contract(goals.GoalContract()),
-], ids=["edit", "criterion", "contract"])
+    lambda mgr: mgr.add_gate("pytest -q"),
+], ids=["edit", "criterion", "contract", "gate"])
 def test_a_bot_that_writes_into_a_persons_goal_is_remembered(wait_env, write):
     assert _set_goal(HUMAN).state.bot_author is None
     with bound_turn_author(BOT):
@@ -112,13 +113,14 @@ async def test_an_idle_goal_wake_runs_as_the_bot_that_set_it(wait_env, admitted,
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("author", [BOT, HUMAN])
-async def test_an_idle_goal_wake_on_the_adapter_path_keeps_the_bot_flag(wait_env, admitted, author):
+async def test_an_idle_goal_wake_on_the_adapter_path_keeps_the_chats_sender(wait_env, admitted, author):
+    """Its author is settled when the turn starts; a sender turned bot would meet the bot cooldown and lose notices."""
     admitted.admit = False
     _expire_wait(_set_goal(author))
     runner, adapter = _wait_runner()
     await runner._parked_goal_wakeup(None, set())
     (event,) = adapter.events
-    assert bool(event.source.is_bot) is author["is_bot"]
+    assert not event.source.is_bot
 
 
 @pytest.mark.asyncio
@@ -138,7 +140,7 @@ async def test_a_goal_continuation_after_a_turn_runs_as_the_bot_that_set_it(wait
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("author", [BOT, HUMAN])
-async def test_a_goal_continuation_on_the_adapter_path_keeps_the_bot_flag(wait_env, author):
+async def test_a_goal_continuation_on_the_adapter_path_keeps_the_chats_sender(wait_env, author):
     state = _set_goal(author).state
     runner, _adapter = _wait_runner()
     queued = []
@@ -146,7 +148,74 @@ async def test_a_goal_continuation_on_the_adapter_path_keeps_the_bot_flag(wait_e
     runner._overflow_queue = lambda _key: []
     await runner._queue_goal_continuation(_wait_entry().origin, "go on", state, None)
     (event,) = queued
-    assert bool(event.source.is_bot) is author["is_bot"]
+    assert not event.source.is_bot
+
+
+# ── Who a goal prompt runs as, whatever queued it ────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def run_turn(wait_env, monkeypatch):
+    """Run one turn of the goal's session through the real ``AIAgent.run_conversation``; returns its author."""
+    from agent.turn_author import current_turn_author
+    from run_agent import AIAgent
+    agent = AIAgent(model="test-model", api_key="k", base_url="http://localhost:1/v1", platform="cli",
+                    quiet_mode=True, skip_memory=True, enabled_toolsets=["memory"], session_id=_WAIT_SID)
+    turns = []
+    monkeypatch.setattr("agent.conversation_loop.run_conversation", lambda *_a, **kw: turns.append(
+        (kw["turn_author"], current_turn_author())) or {"final_response": "ok", "completed": True, "messages": []})
+
+    def run(message, author):
+        agent.run_conversation(message, turn_author=author)
+        given, bound = turns.pop()
+        assert given == bound
+        return given
+    return run
+
+
+def _gate_failure(mgr):
+    gate = mgr.add_gate("pytest -q")
+    gate.attempts = 1
+    return gate.failure_prompt(mgr.state.goal)
+
+
+@pytest.mark.parametrize("prompt", [
+    lambda mgr: mgr.next_continuation_prompt(),  # a resume by the person, the classic CLI, an app's client
+    lambda mgr: mgr.add_subgoal("more") and mgr.next_continuation_prompt(),
+    _gate_failure,
+    lambda mgr: goals.BLOCKER_VERIFY_PROMPT_TEMPLATE.format(goal=mgr.state.goal, blocker="a sign-in"),
+    lambda mgr: [{"type": "text", "text": mgr.next_continuation_prompt()}],
+], ids=["continuation", "criteria", "gate-failed", "blocker-check", "parts"])
+def test_a_goal_prompt_runs_as_the_bot_that_wrote_the_goal(run_turn, prompt):
+    mgr = _set_goal(BOT)
+    assert run_turn(prompt(mgr), HUMAN) == BOT
+    assert run_turn(prompt(mgr), None) == BOT
+    assert run_turn("what is the status?", HUMAN) == HUMAN  # the person's own words stay theirs
+
+
+def test_a_criterion_a_bot_adds_while_a_continuation_waits_makes_it_the_bots(run_turn):
+    _set_goal(HUMAN)
+    assert run_turn(_manager().next_continuation_prompt(), HUMAN) == HUMAN
+    with bound_turn_author(BOT):
+        _manager().add_subgoal("the bot's work")
+    assert run_turn(_manager().next_continuation_prompt(), HUMAN) == BOT
+
+
+def test_a_persons_goal_prompt_keeps_its_author(run_turn):
+    prompt = _set_goal(HUMAN).next_continuation_prompt()
+    assert run_turn(prompt, HUMAN) == HUMAN
+    assert run_turn(prompt, None) is None
+    other = {"id": "bot-9", "name": "Other", "is_bot": True}
+    assert run_turn(prompt, other) == other
+
+
+def test_an_unreadable_goal_store_runs_the_goal_prompt_without_write_rights(run_turn, monkeypatch):
+    prompt = _set_goal(HUMAN).next_continuation_prompt()
+
+    def broken(*_args):
+        raise OSError("disk")
+    monkeypatch.setattr(goals.rotation, "live_session", broken)
+    assert run_turn(prompt, HUMAN)["is_bot"] is True
+    assert run_turn("hello", HUMAN) == HUMAN
 
 
 # ── /bg ───────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -154,7 +223,7 @@ async def test_a_goal_continuation_on_the_adapter_path_keeps_the_bot_flag(wait_e
 @pytest.mark.asyncio
 @pytest.mark.parametrize("is_bot", [True, False])
 @pytest.mark.parametrize("spoken", [True, False], ids=["voice-only", "typed"])
-async def test_a_background_run_carries_who_sent_the_command(make_runner, is_bot, spoken):  # noqa: F811
+async def test_a_background_run_carries_who_sent_the_command(make_runner, is_bot, spoken):
     source = SessionSource(platform=Platform.TELEGRAM, chat_id="67890", chat_type="group", user_id="bot-7",
                            user_name="Helper", is_bot=is_bot)
     event = (MessageEvent(text="/bg", source=source, message_type=MessageType.VOICE, media_urls=["/tmp/one.ogg"],

@@ -138,15 +138,10 @@ class GatewayGoalsMixin:
 
     @staticmethod
     def _goal_author(state: Any) -> dict[str, Any]:
-        """Admission metadata for an automatic goal turn: the bot that wrote the goal, or ``{}`` for a person's."""
+        """Admission metadata for an automatic goal turn: the bot that wrote the goal, or ``{}`` for a person's.
+        The turn itself settles its author as it starts (``goal_turn_author``), on the adapter path too."""
         author = getattr(state, "bot_author", None)
         return {"turn_author": dict(author)} if author else {}
-
-    @staticmethod
-    def _goal_turn_source(source: Any, state: Any) -> Any:
-        """The adapter path's source, which has no admission to carry the author: flagged for a bot's goal."""
-        from gateway.session_identity import replace_source
-        return replace_source(source, is_bot=True) if getattr(state, "bot_author", None) else source
 
     @staticmethod
     def _synthetic_prompt_event(source: Any, text: str, *, internal: bool = False) -> MessageEvent:
@@ -515,7 +510,7 @@ class GatewayGoalsMixin:
             if any(runner._is_goal_continuation_event(e) and getattr(e, "_goal_round", None) in (None, round_key)
                    for e in (pending, *(runner._overflow_queue(_quick_key) or ()))):
                 return
-            followup = self._synthetic_prompt_event(self._goal_turn_source(source, state), prompt)
+            followup = self._synthetic_prompt_event(source, prompt)
             followup._goal_round = round_key
             runner._enqueue_fifo(_quick_key, followup, adapter)
         except Exception as exc:  # health: allow BLE001 -- best-effort follow-up after reply delivery

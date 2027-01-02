@@ -190,3 +190,16 @@ def test_a_bot_turn_neither_runs_nor_settles_a_persons_owed_review(monkeypatch):
     _spawn(agent, monkeypatch, _BOT)
     agent._turn_author = _HUMAN
     assert with_owed_background_review(agent, False, False) == (True, False)
+
+
+@pytest.mark.parametrize("author, asks", [(_BOT, False), (_HUMAN, True)], ids=["bot", "human"])
+def test_a_bot_turn_does_not_change_how_a_persons_review_starts(monkeypatch, author, asks):
+    """A person's owed skill review that needed no question must not become one a "no" can discard."""
+    from agent import review_signals
+    agent = _agent(monkeypatch)
+    agent._ask_before_skill_review = False
+    agent._turn_author = author
+    monkeypatch.setattr(review_signals, "skill_review_due", lambda *_: (True, True))
+    monkeypatch.setattr(review_signals, "memory_joins_skill_review", lambda *_: False)
+    review_signals.reviews_due(agent, [], False)
+    assert agent._ask_before_skill_review is asks

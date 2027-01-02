@@ -206,6 +206,8 @@ class TurnFacadeMixin:
                 persistence=agent_interface(self),
             )
 
+            from hermes_cli.goals.manager import goal_turn_author
+            turn_author = goal_turn_author(str(getattr(self, "session_id", None) or ""), user_message, turn_author)
             # Keep the ContextVar scope local (agent tokens may be observed from another thread).
             # A host that owns this thread (Hermes Console) may cancel the turn cross-thread.
             # The author binding rides into tool workers and the review thread with their context copies.
