@@ -278,9 +278,11 @@ def real_store(tmp_path, monkeypatch):
     monkeypatch.setattr(run_agent_module.threading, "Thread", _TrackedThread)
 
     def make_agent():
+        from tools.memory_tool import load_on_disk_store
+        load_on_disk_store().add("memory", SEED)  # before the agent: a review may only change what its chat saw
         agent = AIAgent(model="test-model", api_key="k", base_url="http://localhost:1/v1", platform="cli",
                         max_iterations=4, quiet_mode=True, skip_memory=True, enabled_toolsets=["memory"])
-        agent._memory_store.add("memory", SEED)
+        assert agent._memory_store._entries_for("memory") == [SEED]
         agents.append(agent)
         befores.append(disk())
         return agent

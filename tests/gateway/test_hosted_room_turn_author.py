@@ -115,7 +115,8 @@ def test_a_turn_another_gateways_room_sent_is_never_this_owners(monkeypatch):
     from gateway import session_api_turn
     from gateway.session_ingress import row_turn_author
     monkeypatch.setattr(session_api_turn, 'check_api_turn', lambda *_: None)
-    authority = SimpleNamespace(sessions={'s': None})
+    authority = SimpleNamespace(sessions={'s': None},
+                                persistence=SimpleNamespace(sessions={'s': None}))
 
     def executed(row):
         return session_api_turn.prepare_api_execution(authority, SimpleNamespace(session_id='s'), row['payload'])['turn_author']
